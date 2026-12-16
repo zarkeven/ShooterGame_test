@@ -31,12 +31,13 @@ import { sanitizeModel, modelId, registerModel, getModel, modelGroup, modelColli
 
 export const LEVEL_VERSION = 1;
 // ------------------------------------------------------------------ BACKGROUND
-// A coarse heightfield (BG_CELL m cells) reaching mx / mz metres out from each side of the playable area (by default
+// A heightfield (BG_CELL m cells, the same 1 m as the playable ground; saves before build 46 had 4 m cells and are
+// resampled on load, see BG_OLD_CELL) reaching mx / mz metres out from each side of the playable area (by default
 // as far again as the level is wide / deep, so the whole thing is 3 x 3 = 9 times the playable area). It is scenery:
 // drawn smooth (no terraces, no cliffs), no collision, and players stay inside the playable area's edge walls. Cells
 // fully inside the playable area are not drawn; both terrains drop a rock skirt at the seam so it never shows a gap.
 // { mx, mz, h: Float32Array(nx*nz), kind: Uint8Array(nx*nz) }, grid from bgGrid(L).
-export const BG_CELL = 4, BG_H_MIN = -20, BG_H_MAX = 120, BG_STYLES = ['flat', 'hills', 'mountains'];
+export const BG_CELL = 1, BG_OLD_CELL = 4, BG_H_MIN = -20, BG_H_MAX = 120, BG_STYLES = ['flat', 'hills', 'mountains'];
 export const H_MIN = -6, H_MAX = 30;
 export const SIZE_MIN = 24, SIZE_MAX = 384;
 export const MAX_OBJECTS = 4000;
@@ -143,9 +144,25 @@ function fbmLocal(x, z, s, oct) {
   return t / norm;
 }
 
-export function bgGrid(L, mx = L.bg.mx, mz = L.bg.mz) {
+export function bgGrid(L, mx = L.bg.mx, mz = L.bg.mz, cell = BG_CELL) {
   const x0 = -L.w / 2 - mx, z0 = -L.d / 2 - mz;
-  return { x0, z0, nx: Math.ceil((L.w + 2 * mx) / BG_CELL), nz: Math.ceil((L.d + 2 * mz) / BG_CELL) };
+  return { x0, z0, nx: Math.ceil((L.w + 2 * mx) / cell), nz: Math.ceil((L.d + 2 * mz) / cell) };
+}
+// an old save's coarse background (cell m cells, values per cell) resampled onto the 1 m grid: heights smoothly
+// (bilinear between cell centres, as the old smooth mesh drew them), ground types from the nearest cell
+function resampleBg(L, mx, mz, cell, h, kind) {
+  const O = bgGrid(L, mx, mz, cell), G = bgGrid(L, mx, mz), n = G.nx * G.nz;
+  const out = { mx, mz, h: new Float32Array(n), kind: new Uint8Array(n) };
+  for (let j = 0; j < G.nz; j++) for (let i = 0; i < G.nx; i++) {
+    const x = G.x0 + (i + 0.5) * BG_CELL, z = G.z0 + (j + 0.5) * BG_CELL;
+    const fx = clamp((x - O.x0) / cell - 0.5, 0, O.nx - 1), fz = clamp((z - O.z0) / cell - 0.5, 0, O.nz - 1);
+    const a = Math.min(Math.floor(fx), O.nx - 2), b = Math.min(Math.floor(fz), O.nz - 2), u = fx - a, v = fz - b;
+    const H = (p, q) => h[clamp(b + q, 0, O.nz - 1) * O.nx + clamp(a + p, 0, O.nx - 1)];
+    const k = j * G.nx + i;
+    out.h[k] = (H(0, 0) * (1 - u) + H(1, 0) * u) * (1 - v) + (H(0, 1) * (1 - u) + H(1, 1) * u) * v;
+    out.kind[k] = kind[clamp(Math.round(fz), 0, O.nz - 1) * O.nx + clamp(Math.round(fx), 0, O.nx - 1)];
+  }
+  return out;
 }
 // is background cell (i, j) entirely inside the playable area (so not drawn)?
 export function bgHole(L, G, i, j) {
@@ -345,7 +362,7 @@ export function serializeLevel(L, opts = {}) {
   return {
     v: LEVEL_VERSION, name: L.name, w: L.w, d: L.d, env: L.env,
     h: toB64(new Uint8Array(dm.buffer)), kind: toB64(L.kind),
-    bg: L.bg ? (() => { const b = new Int16Array(L.bg.h.length); for (let k = 0; k < b.length; k++) b[k] = Math.round(L.bg.h[k] * 10); return { mx: L.bg.mx, mz: L.bg.mz, h: toB64(new Uint8Array(b.buffer)), kind: toB64(L.bg.kind) }; })() : undefined,
+    bg: L.bg ? (() => { const b = new Int16Array(L.bg.h.length); for (let k = 0; k < b.length; k++) b[k] = Math.round(L.bg.h[k] * 10); return { mx: L.bg.mx, mz: L.bg.mz, c: BG_CELL, h: toB64(new Uint8Array(b.buffer)), kind: toB64(L.bg.kind) }; })() : undefined,
     grass: L.grass?.length ? encodeGrass(L.grass) : undefined,
     models: usedModels(L, opts.refs),
     objects: L.objects.map((o) => {
@@ -394,12 +411,15 @@ export function deserializeLevel(raw) {
   if (raw.bg && typeof raw.bg === 'object' && typeof raw.bg.h === 'string' && typeof raw.bg.kind === 'string') {
     const mx = Math.round(+raw.bg.mx), mz = Math.round(+raw.bg.mz);
     if (!(mx >= 0 && mx <= 2 * SIZE_MAX && mz >= 0 && mz <= 2 * SIZE_MAX)) throw new Error('Background size is out of range');
-    const G = bgGrid(L, mx, mz), m = G.nx * G.nz;
+    // c: cell size the data was saved with (missing = an old save's 4 m cells, resampled to 1 m)
+    const cell = raw.bg.c === BG_CELL ? BG_CELL : BG_OLD_CELL;
+    const G = bgGrid(L, mx, mz, cell), m = G.nx * G.nz;
     const hb = fromB64(raw.bg.h), kb = fromB64(raw.bg.kind);
     if (hb.length !== m * 2 || kb.length !== m) throw new Error('Background data is the wrong size');
-    const dm = new Int16Array(hb.buffer, hb.byteOffset, m);
-    L.bg = { mx, mz, h: new Float32Array(m), kind: new Uint8Array(m) };
-    for (let k = 0; k < m; k++) { L.bg.h[k] = clamp(dm[k] / 10, BG_H_MIN, BG_H_MAX); L.bg.kind[k] = kb[k] < KINDS.length ? kb[k] : 0; }
+    const dm = new Int16Array(hb.buffer.slice(hb.byteOffset, hb.byteOffset + m * 2));
+    const bg = { mx, mz, h: new Float32Array(m), kind: new Uint8Array(m) };
+    for (let k = 0; k < m; k++) { bg.h[k] = clamp(dm[k] / 10, BG_H_MIN, BG_H_MAX); bg.kind[k] = kb[k] < KINDS.length ? kb[k] : 0; }
+    L.bg = cell === BG_CELL ? bg : resampleBg(L, mx, mz, cell, bg.h, bg.kind);
   }
   // models: each checked and re-hashed (its id is what its content hashes to, whatever the file called it)
   L.models = {};
@@ -871,7 +891,8 @@ export function buildLevel(world, L) {
     m.castShadow = false;
     world.group.add(m);
   }
-  // invisible walls around the edge so nobody walks off the world
+  // invisible walls around the edge so nobody walks off the world (the game shows a barrier there: barrier.js)
+  world.edge = { x0, z0, x1, z1 };
   const top = H_MAX + 60, b = T.base;
   world.boxMM(x0 - 1, b, z0 - 1, x1 + 1, top, z0, 'rock', { invisible: true });
   world.boxMM(x0 - 1, b, z1, x1 + 1, top, z1 + 1, 'rock', { invisible: true });
@@ -923,31 +944,63 @@ export async function fetchModels(L) {
   return L;
 }
 
+// Saved levels: the list (INDEX_KEY: id, name, size, date) stays in localStorage so menus can read it at once; each
+// level's data lives in IndexedDB ('fp-levels'), since a 1 m background makes a level a few MB and localStorage holds
+// about 5 MB in all. Saves from before build 46 kept the data in localStorage too (keyOf): migrate() moves them over,
+// and load() still finds one that hasn't moved yet.
 const INDEX_KEY = 'fp.levels';
 const keyOf = (id) => 'fp.level.' + id;
+let _ldb = null;
+function levelDb() {
+  return (_ldb ||= new Promise((res, rej) => {
+    const r = indexedDB.open('fp-levels', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('levels');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => { _ldb = null; rej(r.error); };
+  }));
+}
+async function levelTx(mode, fn) {
+  const db = await levelDb();
+  return new Promise((res, rej) => {
+    const t = db.transaction('levels', mode), q = fn(t.objectStore('levels'));
+    t.oncomplete = () => res(q?.result);
+    t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error('Storage is full'));
+  });
+}
 export const LevelStore = {
   list() {
     try { const v = JSON.parse(localStorage.getItem(INDEX_KEY)); return Array.isArray(v) ? v : []; } catch (_) { return []; }
   },
   // the level as saved: its models may still be null (not fetched yet), see open()
-  load(id) {
-    const raw = JSON.parse(localStorage.getItem(keyOf(id)));
-    return deserializeLevel(raw);
+  async load(id) {
+    let raw = await levelTx('readonly', (s) => s.get(id));
+    if (!raw) raw = JSON.parse(localStorage.getItem(keyOf(id)) || 'null');
+    if (!raw) throw new Error('its saved data is missing');
+    return deserializeLevel(typeof raw === 'string' ? JSON.parse(raw) : raw);
   },
   // load() plus its models from IndexedDB. Returns the level; L.missing = names of models that couldn't be found
   async open(id) {
-    const L = this.load(id);
+    const L = await this.load(id);
     await fetchModels(L);
     return L;
   },
-  // returns the id; throws if storage is full. Models go to IndexedDB (await saveModels(L) to know they're stored)
-  save(L, id) {
+  // resolves to the id; rejects if storage is full. Models go to IndexedDB too (await saveModels(L) first)
+  async save(L, id) {
     id = id || 'L' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
-    localStorage.setItem(keyOf(id), JSON.stringify(serializeLevel(L, { refs: true })));
+    await levelTx('readwrite', (s) => s.put(JSON.stringify(serializeLevel(L, { refs: true })), id));
+    localStorage.removeItem(keyOf(id));
     const list = this.list().filter((e) => e.id !== id);
     list.unshift({ id, name: L.name, w: L.w, d: L.d, updated: Date.now(), objects: L.objects.length });
     localStorage.setItem(INDEX_KEY, JSON.stringify(list));
     return id;
+  },
+  // moves old saves' data out of localStorage (once per launch; a level stays put if moving it fails)
+  async migrate() {
+    for (const e of this.list()) {
+      const old = localStorage.getItem(keyOf(e.id));
+      if (old === null) continue;
+      try { await levelTx('readwrite', (s) => s.put(old, e.id)); localStorage.removeItem(keyOf(e.id)); } catch (err) { console.warn('Level not moved to IndexedDB', e.id, err); }
+    }
   },
   async saveModels(L) {
     for (const o of L.objects) {
@@ -956,6 +1009,7 @@ export const LevelStore = {
     }
   },
   remove(id) {
+    levelTx('readwrite', (s) => s.delete(id)).catch(() => {});
     localStorage.removeItem(keyOf(id));
     localStorage.setItem(INDEX_KEY, JSON.stringify(this.list().filter((e) => e.id !== id)));
   },

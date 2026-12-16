@@ -20,6 +20,7 @@ import { WEAPONS, GRENADES, DEFAULT_LOADOUT, PRIMARY_CATS, SECONDARY_CATS, isDev
 import { DEFAULT_PERKS, perksOf, fixPerks, fixSpec, PERKS, SPEC_KILLS, SPEC_ALL, SPEC_PERKS } from './perks.js';
 import { fixSecondary } from './classes.js';
 import { ScopeGlints } from './glint.js';
+import { EdgeBarrier } from './barrier.js';
 import { Drops } from './drops.js';
 import { Killstreaks, KS_WEAPON_NAMES, fixStreaks } from './killstreaks.js';
 import { Fires, makeFlames, animateFlames } from './fire.js';
@@ -94,6 +95,7 @@ export class Game {
     this.loadout.sp = fixSpec(this.loadout.sp);       // ... or Specialist bonus perks instead (perks.js)
     this.perks = new Set();          // perks in effect this life (from the loadout at spawn)
     this.glints = new ScopeGlints(this.scene);   // enemy sniper scope glints
+    this.barrier = new EdgeBarrier(this.scene);  // "DO NOT ENTER" at a level-editor level's edge (barrier.js)
     this.drops = new Drops(this);                // guns dropped by the dead
     this.ks = new Killstreaks(this);             // killstreaks: earning, using, the live ones
     this.ragdolls = new Ragdolls(this.scene, this.world);   // the dead (ragdoll.js)
@@ -1297,6 +1299,7 @@ export class Game {
     this.tac.update(dt);
     this.updateBurning(dt);
     this.glints.update(this.remotes, this.camera.position, this.mode === 'mp' ? this.myTeam : null, this.time);
+    this.barrier.update(dt, this.world.edge, this.player.alive && !this.killcam ? this.player.pos : null);
     if (this.mode === 'mp' && !this.zmode && (this.phase === 'playing' || this.killcamRec.frozen)) this.killcamRec.sample(dt);   // (no final killcam in Zombies)   // (the final kill's tail records under the end banner)
     this.bots?.update(dt);
     if (this.zmode) updateZombieFx(this, dt);
@@ -1639,6 +1642,7 @@ export class Game {
     if (this.killcamRec.recording) this.killcamRec.sample(dt);
     for (const p of this.projectiles.list) p.mesh.visible = false;
     this.weapons.holder.visible = false;
+    this.barrier.hide();
     this.killcam.update(dt);
     this.effects.update(dt);
     this.hud.update(dt);

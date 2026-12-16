@@ -706,4 +706,6 @@ if (upd) {
   upd.status().then((s) => { updState = s; renderUpdate(); });
 }
 
+// saved levels' data moves from localStorage to IndexedDB (level.js LevelStore)
+LevelStore.migrate().catch((e) => console.warn('Level migration failed', e));
 show('menu');

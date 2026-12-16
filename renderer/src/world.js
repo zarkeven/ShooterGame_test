@@ -71,6 +71,7 @@ export class World {
     this.buildings = [];
     this._bld = null;
     this.spawns = { 0: [], 1: [], any: [] };
+    this.edge = null;           // a level-editor level's playable area {x0, z0, x1, z1} (its edge barrier, barrier.js)
     this._idx = null;
     this.mapImage = null;
   }

@@ -321,7 +321,7 @@ export class Editor {
       return;
     }
     try {
-      this.levelId = LevelStore.save(this.level, this.levelId);
+      this.levelId = await LevelStore.save(this.level, this.levelId);
       this.dirty = false;
       this.toast(`Saved “${this.level.name}”`);
     } catch (e) {
@@ -433,7 +433,7 @@ export class Editor {
     if (ly === this.play) {
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * L.w + i; T.h[k] = Q(L.h[k]); T.kind[k] = L.kind[k]; }
       // the background cells along the seam are held below the playable ground: refresh them
-      if (this.bgLayer && (i0 <= 1 || j0 <= 1 || i1 >= L.w - 2 || j1 >= L.d - 2)) this.refreshBackground();
+      if (this.bgLayer && (i0 <= 1 || j0 <= 1 || i1 >= L.w - 2 || j1 >= L.d - 2)) this.refreshBackground(i0, j0, i1, j1);
     } else {
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * T.nx + i; T.h[k] = L.bg.h[k]; T.kind[k] = L.bg.kind[k]; }
     }
@@ -450,11 +450,17 @@ export class Editor {
     }
   }
 
-  // re-derives the background Terrain (seam cells follow the playable edge) and marks the seam chunks dirty
-  refreshBackground() {
+  // re-derives the background Terrain (seam cells follow the playable edge) and marks the seam chunks dirty: all of
+  // them, or with a playable cell range (a brush stroke at the edge) only those next to it
+  refreshBackground(pi0, pj0, pi1, pj1) {
     const B = backgroundTerrain(this.level), ly = this.bgLayer, G = this.bgG;
     ly.T.h.set(B.h); ly.T.kind.set(B.kind);
-    const i0 = Math.floor(this.level.bg.mx / BG_CELL) - 1, i1 = G.nx - i0, j0 = Math.floor(this.level.bg.mz / BG_CELL) - 1, j1 = G.nz - j0;
+    let i0 = Math.floor(this.level.bg.mx / BG_CELL) - 1, i1 = G.nx - i0, j0 = Math.floor(this.level.bg.mz / BG_CELL) - 1, j1 = G.nz - j0;
+    if (pi0 !== undefined) {
+      const oi = (this.level.bg.mx) / BG_CELL, oj = (this.level.bg.mz) / BG_CELL;
+      i0 = Math.max(i0, Math.floor((pi0 - 2) / BG_CELL + oi)); i1 = Math.min(i1, Math.ceil((pi1 + 3) / BG_CELL + oi));
+      j0 = Math.max(j0, Math.floor((pj0 - 2) / BG_CELL + oj)); j1 = Math.min(j1, Math.ceil((pj1 + 3) / BG_CELL + oj));
+    }
     for (let cj = Math.floor(j0 / CHUNK); cj <= Math.floor(j1 / CHUNK); cj++) for (let ci = Math.floor(i0 / CHUNK); ci <= Math.floor(i1 / CHUNK); ci++) {
       if (ci >= 0 && cj >= 0 && ci < ly.cols && cj < ly.rows) ly.dirty.add(cj * ly.cols + ci);
     }
