@@ -76,7 +76,7 @@ export const OBJ_TYPES = {
   container: { label: 'Shipping container', fields: {}, surface: true },
   car: { label: 'Car', fields: {}, surface: true, choice: { model: ['auto', ...CAR_MODELS] } },
   tank: { label: 'Tank', fields: {}, surface: true },
-  house: { label: 'Building', fields: { w: [6, 48], d: [6, 48], floors: [1, 10] }, ints: ['floors'], surface: true, surfaceAuto: true, choice: { model: MODEL_NAMES }, flags: ['roof'], doors: true },
+  house: { label: 'Building', fields: { w: [6, 48], d: [6, 48], floors: [1, 10] }, ints: ['floors'], surface: true, surfaceAuto: true, choice: { model: MODEL_NAMES }, flags: ['roof'], doors: true, design: true },
   boulder: { label: 'Boulder', fields: { w: [0.4, 16], h: [0.3, 12], d: [0.4, 16] } },
   tree: { label: 'Tree', fields: { h: [2, 20] }, choice: { style: TREE_STYLES } },
   bush: { label: 'Bush', fields: { w: [0.3, 4] } },
@@ -449,6 +449,11 @@ export function sanitizeObject(o, L) {
   for (const [key, list] of Object.entries(T.choice || {})) c[key] = list.includes(o[key]) ? o[key] : (def[key] ?? list[0]);
   for (const key of T.flags || []) c[key] = (o[key] ?? def[key]) ? 1 : 0;
   if (T.doors) c.doors = [...'fblr'].filter((ch) => String(o.doors ?? def.doors).includes(ch)).join('');
+  // a custom layout (building designer) decides the doors: a side has one if any ground-floor opening reaches the floor
+  if (T.design && o.design) {
+    c.design = sanitizeDesign(o.design);
+    if (c.design) c.doors = [...'fblr'].filter((ch) => c.design.s[ch][0].some((q) => q.b < 0.05)).join('');
+  }
   if (T.team) c.team = o.team === 1 ? 1 : 0;
   if (T.text) c.text = String(o.text ?? 'SIGN').slice(0, 40);
   if (o.type === 'boulder' || o.type === 'tree' || o.type === 'bush') c.seed = Math.round(num(o.seed, 0, 1e6, 1));
@@ -568,6 +573,63 @@ const SIDES = ['s', 'w', 'n', 'e'];          // kit wall sides (s = -z, w = -x .
 const LOCAL_SIDE = { f: 0, l: 1, b: 2, r: 3 };
 const FLIP_SIDE = { n: 's', s: 'n', e: 'w', w: 'e' };
 
+// ------------------------------------------------------------------ building designs
+// A building (house) may carry o.design: its floor height and every opening on every side, floor by floor:
+//   { fh, s: { f: [floor0, floor1, ...], b, l, r } }, a floor = [{p, w, b, t}, ...]
+// Sides are the building's own (f front: the way it faces, b back, l / r its left and right). p = where the opening's
+// middle is along the side, 0..1 from the left end as you look at that side from outside, so a layout keeps its place
+// when the building is resized; w = width, b / t = bottom / top above that floor (b = 0: a doorway). Floors past the
+// end of a side's list repeat its last one. Without a design a building has the classic layout (DEFAULT_DESIGN).
+export const DESIGN_SIDES = ['f', 'b', 'l', 'r'];
+export const DESIGN_LIMITS = { fh: [2.8, 4], ops: 12, w: [0.5, 12], b: [0, 3.3], minH: 0.5 };
+export function sanitizeDesign(d) {
+  if (!d || typeof d !== 'object' || !d.s) return null;
+  const fh = r2(num(d.fh, ...DESIGN_LIMITS.fh, 3.2));
+  const op = (q) => {
+    const b = r2(num(q?.b, 0, Math.min(DESIGN_LIMITS.b[1], fh - 0.6), 1));
+    return { p: Math.round(num(q?.p, 0, 1, 0.5) * 1000) / 1000, w: r2(num(q?.w, ...DESIGN_LIMITS.w, 1.4)), b: b < 0.05 ? 0 : b, t: r2(num(q?.t, b + DESIGN_LIMITS.minH, fh - 0.1, Math.min(fh - 0.1, b + 1.1))) };
+  };
+  const s = {};
+  for (const k of DESIGN_SIDES) {
+    const floors = Array.isArray(d.s[k]) && d.s[k].length ? d.s[k].slice(0, 10) : [[]];
+    s[k] = floors.map((f) => (Array.isArray(f) ? f.slice(0, DESIGN_LIMITS.ops).map(op) : []));
+  }
+  return { fh, s };
+}
+const r2 = (v) => Math.round(v * 100) / 100;
+// the classic layout as a design (what the designer starts from): a door or window in the middle of the ground floor and
+// windows near the ends, three windows a floor above
+export function defaultDesign(o) {
+  const win = (p) => ({ p, w: 1.4, b: 1, t: 2.1 }), door = { p: 0.5, w: 1.8, b: 0, t: 2.3 };
+  const s = {};
+  for (const k of DESIGN_SIDES) s[k] = [[String(o.doors ?? '').includes(k) ? door : win(0.5), win(0.18), win(0.82)], [win(0.25), win(0.5), win(0.75)]];
+  return { fh: 3.2, s };
+}
+// Building codes: everything about a building but where it stands, as text to copy into another building or send to
+// someone. "CWB1." + base64url(JSON).
+const CODE_KEYS = ['w', 'd', 'floors', 'model', 'surface', 'roof'];
+export function buildingCode(o) {
+  const j = { v: 1, design: o.design || defaultDesign(o) };
+  for (const k of CODE_KEYS) j[k] = o[k];
+  const bytes = new TextEncoder().encode(JSON.stringify(j));
+  let bin = ''; for (const b of bytes) bin += String.fromCharCode(b);
+  return 'CWB1.' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+// -> the fields to copy onto a building (sanitized by the caller), or null if it isn't a building code
+export function parseBuildingCode(text) {
+  const m = /CWB1\.([A-Za-z0-9_-]+)/.exec(String(text || ''));
+  if (!m) return null;
+  try {
+    const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
+    const j = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0))));
+    const design = sanitizeDesign(j.design);
+    if (!design) return null;
+    const out = { design };
+    for (const k of CODE_KEYS) if (j[k] !== undefined) out[k] = j[k];
+    return out;
+  } catch { return null; }
+}
+
 // Free rotation: an object is built at its nearest quarter turn (the map kit, stairs and buildings only know those),
 // then turned the rest of the way about its centre: its meshes go into a pivot group, and its collision boxes, which
 // must stay axis-aligned, are replaced by thin slices covering the turned box (sliceTurned). Things that look the same
@@ -648,7 +710,14 @@ function placeQuarter(world, o, opts) {
       let sides = [...o.doors].map((ch) => SIDES[(r + LOCAL_SIDE[ch]) % 4]);
       if (s < 0) sides = sides.map((x) => FLIP_SIDE[x]);
       const rect = s > 0 ? [a, b, c, d] : [-c, -d, -a, -b];
-      world.buildAt(o.y, () => kit(world, s).house(...rect, { floors: o.floors, doors: sides.join(''), roof: !!o.roof, surface: o.surface || 'wall', style: tintStyle(o.surface), model: o.model, id: bldId(o) }));
+      // a custom layout: the kit asks per wall (world side) and floor; hand it the building side that ends up there
+      let openings = null;
+      if (o.design) {
+        const local = {};
+        for (const ch of DESIGN_SIDES) local[SIDES[(r + LOCAL_SIDE[ch]) % 4]] = o.design.s[ch];
+        openings = (side, f) => { const fl = local[side]; return fl[Math.min(f, fl.length - 1)]; };
+      }
+      world.buildAt(o.y, () => kit(world, s).house(...rect, { floors: o.floors, doors: sides.join(''), roof: !!o.roof, surface: o.surface || 'wall', style: tintStyle(o.surface), model: o.model, id: bldId(o), fh: o.design?.fh, openings }));
       break;
     }
     case 'water': water(world, o.x - W / 2, o.z - D / 2, o.x + W / 2, o.z + D / 2, o.y, WATER_TINTS[o.tint] ?? WATER_TINTS.sea); break;

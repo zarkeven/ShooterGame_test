@@ -25,7 +25,7 @@ import { Terrain, terrainMaterial } from './terrain.js';
 import { buildSoldier } from './models.js';
 import {
   newLevel, cloneLevel, placeObject, serializeLevel, deserializeLevel, sanitizeObject,
-  defaultsFor, normRot, LevelStore, ENVS, KINDS, SURFACE_NAMES, OBJ_TYPES, H_MIN, H_MAX, SIZE_MIN, SIZE_MAX, MODEL_NAMES,
+  defaultsFor, normRot, defaultDesign, sanitizeDesign, buildingCode, parseBuildingCode, DESIGN_LIMITS, LevelStore, ENVS, KINDS, SURFACE_NAMES, OBJ_TYPES, H_MIN, H_MAX, SIZE_MIN, SIZE_MAX, MODEL_NAMES,
   makeBackground, backgroundTerrain, bgGrid, bgHole, cloneBg, BG_CELL, BG_H_MIN, BG_H_MAX, BG_MESH,
   grassMesh, MAX_GRASS, MAX_OBJECTS, GRASS_TINT_OF_KIND, fetchModels,
 } from './level.js';
@@ -1049,7 +1049,11 @@ export class Editor {
       const sw = (n) => (n ? `<i style="background:${SURFACES[n].base}"></i>` : '<i class="auto">A</i>');
       h += `<div class="ed-sel">${label} <div class="ed-swatches small">${names.map((n) => `<button data-surface="${n}" title="${n || 'the model’s own colour'}" class="${n === o.surface ? 'active' : ''}">${sw(n)}</button>`).join('')}</div><small>${escapeHtml(o.surface || 'model’s own colour')}</small></div>`;
     }
-    if (T.doors) {
+    if (T.design) {
+      h += `<button data-act="design" class="primary" title="Every door and window on every side and floor, the floor height, and a code to copy the building into another one or share it">Design building…</button>`;
+      if (o.design) h += `<div class="ed-note">Custom layout: doors and windows are set in the designer.</div>`;
+    }
+    if (T.doors && !o.design) {
       h += `<div class="ed-sel">Doorways (ground floor)<div class="ed-checks">${[['f', 'Front'], ['b', 'Back'], ['l', 'Left'], ['r', 'Right']].map(([c, n]) => `<label class="check"><input type="checkbox" data-door="${c}"${o.doors.includes(c) ? ' checked' : ''}> ${n}</label>`).join('')}</div></div>`;
     }
     if (T.flags?.includes('roof')) h += `<label class="check"><input type="checkbox" data-k="roof"${o.roof ? ' checked' : ''}> Roof access (parapet and outside stairs)</label>`;
@@ -1103,6 +1107,7 @@ export class Editor {
   action(a) {
     const list = this.selection;
     if (!list.length) return;
+    if (a === 'design') { if (this.sel?.type === 'house') this.dialogDesign(this.sel); return; }
     if (a === 'del') { this.checkpoint(); this.removeObjects([...list]); return; }
     if (a === 'dup') {
       this.checkpoint();
@@ -1208,7 +1213,181 @@ export class Editor {
     d.classList.remove('hidden');
     return d;
   }
-  closeDialog() { $('ed-dialog').classList.add('hidden'); $('ed-dialog').innerHTML = ''; }
+  closeDialog() { $('ed-dialog').classList.add('hidden'); $('ed-dialog').classList.remove('dock'); $('ed-dialog').innerHTML = ''; this.designer = null; }
+
+  // ------------------------------------------------------------------ building designer
+  // Docked at the bottom so the building stays in view; every change rebuilds it live. One undo step for the whole
+  // session (Cancel puts it back as it was). Works on o.design (see level.js sanitizeDesign); the elevation shows one
+  // side and floor at a time, as seen from outside: drag an opening to move it, double-click the wall to add a window.
+  dialogDesign(o) {
+    this.checkpoint();
+    const before = JSON.parse(JSON.stringify({ ...o, _view: undefined }));
+    if (!o.design) { o.design = defaultDesign(o); this.refreshProps(); }
+    const st = this.designer = { o, side: 'f', floor: 0, sel: -1 };
+    const SIDE_NAMES = { f: 'Front', b: 'Back', l: 'Left', r: 'Right' };
+    const d = this.openDialog('<div id="bd"></div>');
+    d.classList.add('dock');
+    const lenOf = () => (st.side === 'f' || st.side === 'b' ? o.w : o.d);
+    const floorsOf = () => o.design.s[st.side];
+    const listOf = (f = st.floor) => { const fl = floorsOf(); return fl[Math.min(f, fl.length - 1)]; };
+    // editing a floor that repeats a lower one gives it (and the floors between) their own copy first
+    const own = () => { const fl = floorsOf(); while (fl.length <= st.floor) fl.push(JSON.parse(JSON.stringify(fl[fl.length - 1]))); return fl[st.floor]; };
+    const apply = (redraw = true) => {
+      Object.assign(o, sanitizeObject(o, this.level));
+      this.rebuildObject(o);
+      if (redraw) render();
+    };
+    const num = (v, a, b) => Math.max(a, Math.min(b, v));
+    const render = () => {
+      const D = o.design, len = lenOf(), fh = D.fh, list = listOf(), fl = floorsOf();
+      st.floor = Math.min(st.floor, o.floors - 1);
+      const inherited = st.floor >= fl.length ? Math.min(st.floor, fl.length - 1) : -1;
+      const W = 480, sc = W / len, H = Math.max(60, Math.min(200, fh * sc));
+      const scY = H / fh;
+      const q = list[st.sel];
+      const rects = list.map((p, i) => {
+        const x = (p.p * len - p.w / 2) * sc, y = H - p.t * scY, w = p.w * sc, h = (p.t - p.b) * scY;
+        return `<rect data-op="${i}" x="${x}" y="${y}" width="${w}" height="${h}" class="${p.b < 0.05 ? 'door' : 'win'}${i === st.sel ? ' sel' : ''}"/>`;
+      }).join('');
+      const floorOpts = Array.from({ length: o.floors }, (_, f) => `<option value="${f}"${f === st.floor ? ' selected' : ''}>${f ? 'Floor ' + (f + 1) : 'Ground floor'}</option>`).join('');
+      const wins = list.filter((p) => p.b >= 0.05).length;
+      $('bd').innerHTML = `<h3>Building designer</h3>
+        <div class="ed-row bd-sides">${Object.entries(SIDE_NAMES).map(([k, n]) => `<button data-side="${k}" class="${k === st.side ? 'active' : ''}">${n}</button>`).join('')}
+          <select id="bd-floor">${floorOpts}</select></div>
+        <div class="ed-note">${SIDE_NAMES[st.side]} side, ${r2(len)} m long, seen from outside. Drag a door or window to move it; double-click the wall to add a window.${inherited >= 0 ? ` This floor repeats ${inherited ? 'floor ' + (inherited + 1) : 'the ground floor'}: changing it gives it its own layout.` : ''}</div>
+        <svg id="bd-wall" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect class="wall" x="0" y="0" width="${W}" height="${H}"/>${rects}</svg>
+        <div class="ed-row">
+          <label class="ed-num">Windows<input type="number" id="bd-count" min="0" max="${DESIGN_LIMITS.ops}" step="1" value="${wins}" title="Sets this many windows, evenly spaced (doors stay)"></label>
+          <button id="bd-addwin">Add window</button><button id="bd-adddoor"${st.floor ? ' disabled title="Doors are on the ground floor"' : ''}>Add door</button><button id="bd-even" title="Spreads this floor's windows evenly along the side (doors stay)">Space evenly</button>
+        </div>
+        ${q ? `<div class="ed-row bd-op">
+          <label class="ed-num">From left (m)<input type="number" data-f="x" step="0.1" value="${r2(q.p * len)}"></label>
+          <label class="ed-num">Width<input type="number" data-f="w" step="0.1" value="${q.w}"></label>
+          <label class="ed-num">Bottom<input type="number" data-f="b" step="0.1" value="${q.b}"></label>
+          <label class="ed-num">Top<input type="number" data-f="t" step="0.1" value="${q.t}"></label>
+          <button id="bd-del" class="danger">Delete</button></div>` : '<div class="ed-note">Click a door or window to set its exact place and size.</div>'}
+        <div class="ed-row">
+          <button id="bd-up" title="Every floor above this one gets this floor's layout">Same on all floors above</button>
+          <button id="bd-all" title="Every side gets this side's layout (positions scale with each side's length)">Copy to all sides</button>
+        </div>
+        <div class="ed-row">
+          <label class="ed-num">Floor height (m)<input type="number" id="bd-fh" min="${DESIGN_LIMITS.fh[0]}" max="${DESIGN_LIMITS.fh[1]}" step="0.1" value="${fh}"></label>
+          <label class="ed-num">Width<input type="number" id="bd-w" min="6" max="48" step="0.5" value="${o.w}"></label>
+          <label class="ed-num">Depth<input type="number" id="bd-d" min="6" max="48" step="0.5" value="${o.d}"></label>
+          <label class="ed-num">Floors<input type="number" id="bd-floors" min="1" max="10" step="1" value="${o.floors}"></label>
+        </div>
+        <label class="ed-sel">Building code <span class="ed-row"><input type="text" id="bd-code" readonly value="${buildingCode(o)}"><button id="bd-copy" style="flex:0 0 auto">Copy</button></span></label>
+        <label class="ed-sel">Paste a code <span class="ed-row"><input type="text" id="bd-paste" placeholder="CWB1.…" spellcheck="false"><button id="bd-apply" style="flex:0 0 auto">Apply</button></span></label>
+        <div class="ed-row"><button id="bd-done" class="primary">Done</button><button id="bd-reset" title="Back to the standard doors and windows">Classic layout</button><button id="bd-cancel">Cancel</button></div>`;
+      wire();
+    };
+    // spreads the windows evenly over the wall that is left between the doors (and clear of the corners)
+    const evenly = (list) => {
+      const len = lenOf(), wins = list.filter((p) => p.b >= 0.05), doors = list.filter((p) => p.b < 0.05);
+      if (!wins.length) return;
+      const m = Math.max(...wins.map((p) => p.w)) / 2 + 0.3;
+      const cuts = doors.map((p) => [p.p * len - p.w / 2 - m, p.p * len + p.w / 2 + m]).sort((a, b) => a[0] - b[0]);
+      const free = []; let x = m + 0.2;
+      for (const [a, b] of cuts) { if (a > x) free.push([x, a]); x = Math.max(x, b); }
+      if (len - m - 0.2 > x) free.push([x, len - m - 0.2]);
+      const F = free.reduce((s, [a, b]) => s + b - a, 0);
+      wins.forEach((p, i) => {
+        let u = F > 0 ? (wins.length > 1 ? i * F / (wins.length - 1) : F / 2) : 0;
+        for (const [a, b] of free) { if (u <= b - a + 1e-9) { p.p = Math.round((a + u) / len * 1000) / 1000; return; } u -= b - a; }
+        p.p = Math.round((i + 1) / (wins.length + 1) * 1000) / 1000;      // no free wall at all: plain spacing
+      });
+    };
+    const wire = () => {
+      const len = lenOf(), fh = o.design.fh;
+      $('bd').querySelectorAll('[data-side]').forEach((b) => { b.onclick = () => { st.side = b.dataset.side; st.sel = -1; render(); }; });
+      $('bd-floor').onchange = () => { st.floor = +$('bd-floor').value; st.sel = -1; render(); };
+      const svg = $('bd-wall'), R = () => svg.getBoundingClientRect();
+      const W = svg.width.baseVal.value, H = svg.height.baseVal.value, sc = W / len, scY = H / fh;
+      svg.onpointerdown = (e) => {
+        const i = e.target.dataset?.op;
+        if (i === undefined) { st.sel = -1; render(); return; }
+        st.sel = +i;
+        const list = own(), q = list[st.sel], x0 = e.clientX, y0 = e.clientY, p0 = q.p, b0 = q.b, t0 = q.t;
+        svg.setPointerCapture(e.pointerId);
+        let moved = false;
+        svg.onpointermove = (m) => {
+          moved = true;
+          const dx = (m.clientX - x0) / sc, dy = (y0 - m.clientY) / scY;
+          const half = q.w / 2 / len;
+          q.p = num(Math.round((p0 + dx / len) * len * 10) / 10 / len, half, 1 - half);
+          if (q.b >= 0.05) { const h = t0 - b0, b = num(Math.round((b0 + dy) * 20) / 20, 0.05, fh - 0.1 - h); q.b = r2(b); q.t = r2(b + h); }
+          const el = svg.querySelector(`[data-op="${st.sel}"]`);
+          el.setAttribute('x', (q.p * len - q.w / 2) * sc); el.setAttribute('y', H - q.t * scY);
+        };
+        svg.onpointerup = () => { svg.onpointermove = svg.onpointerup = null; apply(); };
+        if (!moved) render();
+      };
+      svg.ondblclick = (e) => {
+        if (e.target.dataset?.op !== undefined) return;
+        const list = own(); if (list.length >= DESIGN_LIMITS.ops) return;
+        const p = num((e.clientX - R().left) / sc / len, 0.7 / len, 1 - 0.7 / len);
+        list.push({ p, w: 1.4, b: 1, t: Math.min(2.1, fh - 0.2) }); st.sel = list.length - 1; apply();
+      };
+      $('bd-count').onchange = () => {
+        const list = own(), n = num(Math.round(+$('bd-count').value || 0), 0, DESIGN_LIMITS.ops - list.filter((p) => p.b < 0.05).length);
+        const doors = list.filter((p) => p.b < 0.05), wins = list.filter((p) => p.b >= 0.05);
+        const like = wins[0] || { w: 1.4, b: 1, t: Math.min(2.1, fh - 0.2) };
+        while (wins.length > n) wins.pop();
+        while (wins.length < n) wins.push({ ...like });
+        list.length = 0; list.push(...doors, ...wins); evenly(list); st.sel = -1; apply();
+      };
+      $('bd-addwin').onclick = () => { const list = own(); if (list.length < DESIGN_LIMITS.ops) { list.push({ p: 0.5, w: 1.4, b: 1, t: Math.min(2.1, fh - 0.2) }); st.sel = list.length - 1; apply(); } };
+      $('bd-adddoor').onclick = () => { if (st.floor) return; const list = own(); if (list.length < DESIGN_LIMITS.ops) { list.push({ p: 0.5, w: 1.8, b: 0, t: Math.min(2.3, fh - 0.2) }); st.sel = list.length - 1; apply(); } };
+      $('bd-even').onclick = () => { evenly(own()); apply(); };
+      $('bd-del') && ($('bd-del').onclick = () => { own().splice(st.sel, 1); st.sel = -1; apply(); });
+      $('bd').querySelectorAll('[data-f]').forEach((inp) => {
+        inp.onchange = () => {
+          const q = own()[st.sel], v = +inp.value;
+          if (!Number.isFinite(v)) return;
+          if (inp.dataset.f === 'x') q.p = num(v / len, 0, 1);
+          else if (inp.dataset.f === 'w') q.w = v;
+          else if (inp.dataset.f === 'b') { const h = q.t - q.b; q.b = v; if (v >= 0.05) q.t = v + Math.max(0.5, h); }
+          else q.t = v;
+          apply();
+        };
+      });
+      $('bd-up').onclick = () => { const fl = floorsOf(); own(); fl.length = st.floor + 1; apply(); this.toast('Floors above use this layout'); };
+      $('bd-all').onclick = () => {
+        const fl = floorsOf();
+        for (const k of ['f', 'b', 'l', 'r']) {
+          if (k === st.side) continue;
+          const kLen = k === 'f' || k === 'b' ? o.w : o.d;
+          // the same layout, scaled to that side; doors only stay where they fit
+          o.design.s[k] = fl.map((list) => list.filter((p) => p.w < kLen - 0.6).map((p) => ({ ...p, p: num(p.p, (p.w / 2 + 0.1) / kLen, 1 - (p.w / 2 + 0.1) / kLen) })));
+        }
+        apply(); this.toast('Every side has this layout');
+      };
+      const field = (id, fn) => { $(id).onchange = () => { const v = +$(id).value; if (Number.isFinite(v)) { fn(v); apply(); this.refreshProps(); } }; };
+      field('bd-fh', (v) => { o.design.fh = v; });
+      field('bd-w', (v) => { o.w = v; });
+      field('bd-d', (v) => { o.d = v; });
+      field('bd-floors', (v) => { o.floors = Math.round(v); });
+      $('bd-copy').onclick = async () => {
+        const inp = $('bd-code');
+        try { await navigator.clipboard.writeText(inp.value); } catch { inp.select(); document.execCommand('copy'); }
+        this.toast('Building code copied');
+      };
+      $('bd-apply').onclick = () => {
+        const got = parseBuildingCode($('bd-paste').value);
+        if (!got) { this.toast('That is not a building code', true); return; }
+        Object.assign(o, got); st.sel = -1; apply(); this.refreshProps(); this.toast('Building code applied');
+      };
+      $('bd-reset').onclick = () => { delete o.design; apply(false); this.closeDialog(); this.refreshProps(); this.toast('Classic layout'); };
+      $('bd-done').onclick = () => { this.closeDialog(); this.refreshProps(); this.refreshStatus(); };
+      $('bd-cancel').onclick = () => {
+        for (const k of Object.keys(o)) if (k !== '_view') delete o[k];
+        Object.assign(o, before); delete o._view;
+        if (!before.design) delete o.design;
+        this.rebuildObject(o); this.closeDialog(); this.refreshProps();
+      };
+    };
+    render();
+  }
 
   dialogNew() {
     const d = this.openDialog(`<h3>New level</h3>
@@ -1291,7 +1470,7 @@ export class Editor {
       cv.setPointerCapture(e.pointerId);
       this.mouse.down = e.button; this.mouse.lastX = e.clientX; this.mouse.lastY = e.clientY;
       this.updateMouse(e);
-      if (e.button === 0) this.primaryDown(e);
+      if (e.button === 0 && !this.designer) this.primaryDown(e);     // (with the building designer open the view only orbits)
     });
     cv.addEventListener('pointermove', (e) => {
       if (!this.active) return;
@@ -1496,7 +1675,11 @@ export class Editor {
       if (e.shiftKey) { this.toggleSelect(h.obj); this.mouse.down = -1; return; }
       if (this.selection.includes(h.obj)) { this.sel = h.obj; if (this.selection.length === 1) this.updateSelBox(); else this.refreshProps(); }
       else this.select(h.obj);
-      this.drag = { obj: h.obj, ox: h.obj.x - h.point.x, oz: h.obj.z - h.point.z, start: { x: h.obj.x, y: h.obj.y, z: h.obj.z }, moved: false, ...this.groupStart() };
+      // the grab offset comes from the same pick the drag uses (it looks past the piece, at what is behind it): taken
+      // from the click on the piece itself, a tall model jumped towards the cursor as soon as it was clicked
+      const d = this.drag = { obj: h.obj, start: { x: h.obj.x, y: h.obj.y, z: h.obj.z }, moved: false, mx: e.clientX, my: e.clientY, ...this.groupStart() };
+      const g = this.pick(true, d.skip || d.obj) || h;
+      d.ox = h.obj.x - g.point.x; d.oz = h.obj.z - g.point.z;
     } else {
       // empty ground: a box selection (a click without dragging clears the selection, unless Shift is held)
       this.marquee = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, add: e.shiftKey };
@@ -1797,7 +1980,8 @@ export class Editor {
 
     // dragging an object
     // (a group moves with the piece that was grabbed, as one: its height follows the ground under that piece)
-    if (this.drag && this.mouse.down === 0) {
+    // (nothing moves until the cursor has travelled a few pixels, so a click only selects: no re-snap, no drop to the ground)
+    if (this.drag && this.mouse.down === 0 && (this.drag.live ||= Math.hypot(this.mouse.lastX - this.drag.mx, this.mouse.lastY - this.drag.my) > 4)) {
       const d = this.drag, h = this.pick(true, d.skip || d.obj);
       if (h) {
         const o = d.obj;

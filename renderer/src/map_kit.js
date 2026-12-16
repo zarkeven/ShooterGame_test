@@ -131,10 +131,12 @@ export function kit(world, s) {
     // carries the stairs on up through a hatch in the roof (no outside stairs).
     // Drawn by a building model (buildings.js): o.model (a MODELS key, default 'townhouse'), o.style (overrides),
     // o.id (the map's name for it; '.a' / '.b' is added for the two sides). Collision is the same whatever the model.
+    // Level editor designs: o.fh (floor height) and o.openings(worldSide, floor) -> [{p, w, b, t}] in place of the usual
+    // doors and windows (p: 0..1 along the side from the left as seen from outside; see level.js sanitizeDesign).
     house(x1, z1, x2, z2, o = {}) {
       roofHole = null;
       const [a, b, c, d] = rect(x1, z1, x2, z2);
-      const floors = o.floors ?? 1, surf = o.surface ?? 'wall', t = 0.3, fh = 3.2, w = c - a, dd = d - b;
+      const floors = o.floors ?? 1, surf = o.surface ?? 'wall', t = 0.3, fh = o.fh ?? 3.2, w = c - a, dd = d - b;
       world.beginBuilding({ id: (o.id ?? 'house') + (s > 0 ? '.a' : '.b'), model: o.model ?? 'townhouse', style: o.style, roofAccess: !!o.roof, rot: s > 0 ? 0 : Math.PI, surface: surf });
       const sides = o.doors ?? 'nsew';
       // which world side each of n/s/e/w (as described for s = 1) ends up on
@@ -143,6 +145,15 @@ export function kit(world, s) {
       const win = (len, f) => ({ at: len * f, w: 1.4, bottom: 1.0, top: 2.1 });
       for (let f = 0; f < floors; f++) {
         const y = f * fh;
+        if (o.openings) {
+          // custom: p runs left to right seen from outside (south wall: +x is on the viewer's left, and so on round)
+          const ops = (side, len, atOf) => o.openings(side, f).filter((q) => q.w < len - 0.1).map((q) => ({ at: Math.max(q.w / 2 + 0.05, Math.min(len - q.w / 2 - 0.05, atOf(q.p))), w: q.w, bottom: q.b, top: q.t }));
+          world.wall(a, b + t / 2, c, b + t / 2, y, fh, t, surf, ops('s', w, (p) => w * (1 - p)));
+          world.wall(a, d - t / 2, c, d - t / 2, y, fh, t, surf, ops('n', w, (p) => w * p));
+          world.wall(a + t / 2, b + t, a + t / 2, d - t, y, fh, t, surf, ops('w', dd - 2 * t, (p) => dd * p - t));
+          world.wall(c - t / 2, b + t, c - t / 2, d - t, y, fh, t, surf, ops('e', dd - 2 * t, (p) => dd * (1 - p) - t));
+          continue;
+        }
         const along = (len, isDoor) => (f === 0 ? [isDoor ? door(len) : win(len, 0.5), win(len, 0.18), win(len, 0.82)] : [win(len, 0.25), win(len, 0.5), win(len, 0.75)]);
         world.wall(a, b + t / 2, c, b + t / 2, y, fh, t, surf, along(w, has('s')));                 // z1 side ("south" for s = 1)
         world.wall(a, d - t / 2, c, d - t / 2, y, fh, t, surf, along(w, has('n')));
