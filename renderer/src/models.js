@@ -312,7 +312,7 @@ function stockM4(g, z0, color, o = {}) {
 // ---------------------------------------------------------------- Optics
 // y = rail top, z = optic centre. Sets info.sightY / reticle / aim (aim parts sit on x = 0).
 function addSight(g, type, y, z, info, o = {}) {
-  if (type === 'iron') { ironSights(g, y, z, info); return; }
+  if (type === 'iron') { ironSights(g, y, z, info, o); return; }
   if (type === 'dot') {
     // micro red dot: open tube housing on a low mount
     const cy = y + 0.036;
@@ -421,15 +421,21 @@ function addSight(g, type, y, z, info, o = {}) {
   }
 }
 // Flip-up iron sights on the top rail: a rear aperture at z + 0.06 and a front post well forward (never past the
-// muzzle). Used by gun families that otherwise carry an optic.
-function ironSights(g, y, z, info) {
+// muzzle). Used by gun families that otherwise carry an optic. Both bases sit on the top rail at height y, so a builder
+// passes o.railFront, the z where that rail ends, and the front post never goes past it (it floated in mid-air on
+// guns whose rail stops short). o.frontRailTop: the front rail is lower than y (a handguard below the receiver rail), so
+// the front base reaches down to it (o.rearRailTop: same for the rear). info.ironBases = the two bases, for checks.
+function ironSights(g, y, z, info, o = {}) {
   const top = y + 0.03, zr = z + 0.06;
-  box(g, 0.026, 0.009, 0.024, 0, y + 0.0045, zr, BLK);                                   // rear base
+  const rb = Math.min(y, o.rearRailTop ?? y);
+  const rear = box(g, 0.026, y - rb + 0.009, 0.024, 0, (rb + y + 0.009) / 2, zr, BLK);   // rear base
   for (const sx of [-1, 1]) box(g, 0.005, top - y + 0.004, 0.008, sx * 0.0095, (top + y) / 2 + 0.004, zr, BLK);
   tube(g, 0.0058, 0.006, 0, top, zr, BLK);                                                // aperture ring
-  const fz = Math.max((info.muzzleZ ?? -0.5) + 0.08, z - 0.32);
-  box(g, 0.022, 0.009, 0.02, 0, y + 0.0045, fz, BLK);                                    // front base
+  const fz = Math.max((info.muzzleZ ?? -0.5) + 0.08, z - 0.32, (o.railFront ?? -Infinity) + 0.012);
+  const fb = Math.min(y, o.frontRailTop ?? y);
+  const front = box(g, 0.022, y - fb + 0.009, 0.02, 0, (fb + y + 0.009) / 2, fz, BLK);     // front base
   info.aim = { obj: frontPost(g, fz, y, top, BLK, { bw: 0.02, bd: 0.02 }), top: true };
+  info.ironBases = [rear, front];
 }
 const GRIP_STYLE = { vert: {}, angled: { rake: -0.75, h: 0.05 }, stub: { h: 0.035 } };
 
@@ -519,7 +525,8 @@ function buildAR(spec, g, info) {
   info.mag = curvedMag(g, 0, -0.03, -0.1, ml + 0.035, big ? 0.028 : 0.025, big ? 0.07 : 0.062, big ? 0.06 : 0.16, spec.magColor ?? 0x3a3c3e, { ribs: !big, grips: big, spine: true });
   if (spec.glow) box(info.mag, 0.0262, 0.004, 0.05, 0, -0.07, -0.006, spec.glow, { rx: 0.06, extra: { emissive: spec.glow, emissiveIntensity: 1.2 } });
   // optics + folded back-up sights
-  addSight(g, spec.sight, recTop, -0.06, info);
+  const hgRailTop = spec.hand === 'mlok' ? 0.02 + 0.03 * Math.cos(Math.PI / 8) + 0.009 : 0.022 + 0.026 + 0.009;
+  addSight(g, spec.sight, recTop, -0.06, info, { railFront: hgFront, frontRailTop: hgRailTop });
   if (spec.sight !== 'sniper') box(g, 0.022, 0.009, 0.03, 0, recTop + 0.0045, 0.058, BLK);
   if (spec.sight !== 'sniper' && !spec.fsp) box(g, 0.02, 0.009, 0.024, 0, recTop - 0.001, hgFront + 0.02, BLK);
 }
@@ -742,7 +749,7 @@ function buildSAW(spec, g, info) {
   box(m, 0.072, 0.03, 0.122, 0, -0.012, 0, 0x454a37, RUB);
   box(m, 0.073, 0.03, 0.012, 0, -0.03, -0.061, 0x2a2a2a);
   for (let i = 0; i < 4; i++) cyl(m, 0.0045, 0.036, -0.026, 0.004 + i * 0.012, 0.01, BRASS, { metal: 0.6, rough: 0.35 });
-  addSight(g, spec.sight, recTop, -0.06, info);
+  addSight(g, spec.sight, recTop, -0.06, info, { railFront: -0.17 + 0.1 - 0.09 });
 }
 
 // Steyr AUG-style bullpup with an optic built into the carry handle
@@ -781,7 +788,10 @@ function buildAUG(spec, g, info) {
   box(m, 0.014, ml - 0.03, 0.05, 0, -ml / 2 + 0.008, -0.002, BRASS, { metal: 0.6, rough: 0.35 });
   box(m, 0.034, 0.01, 0.076, 0, -ml - 0.003, 0, 0x3a4234);
   if (spec.sight === 'scope') addSight(g, 'scope', 0.05, -0.06, info, { mount: 'carry', color: c, tubeColor: shade(c, 0.85) });
-  else addSight(g, spec.sight, 0.05, -0.06, info);
+  else {
+    rail(g, 0.26, 0, 0.041, -0.03);                                                // receiver rail for irons / optics (A3-style)
+    addSight(g, spec.sight, 0.05, -0.06, info, { railFront: -0.03 - 0.13 });
+  }
 }
 
 // KSG-style dual-tube bullpup pump shotgun
@@ -812,7 +822,7 @@ function buildKSG(spec, g, info) {
   for (let i = 0; i < 5; i++) box(pump, 0.0595, 0.004, 0.006, 0, -0.008, -0.045 + i * 0.022, shade(POLY, 0.6));
   vgrip(pump, 0.02, -0.045, POLY);
   info.muzzleZ = F;
-  addSight(g, spec.sight, recTop, -0.06, info);
+  addSight(g, spec.sight, recTop, -0.06, info, { railFront: 0.06 - 0.21 });
 }
 
 // Barrett-style .50 anti-materiel rifle
@@ -857,7 +867,7 @@ function buildAMR(spec, g, info) {
   for (const yy of [-0.06, 0.0]) box(g, 0.071, 0.004, 0.036, 0, yy, 0.37, 0x0c0c0c);
   box(g, 0.016, 0.1, 0.016, 0, -0.13, 0.3, BLK);
   box(g, 0.03, 0.01, 0.03, 0, -0.18, 0.3, 0x111111, RUB);
-  addSight(g, spec.sight ?? 'sniper', recTop, -0.08, info);
+  addSight(g, spec.sight ?? 'sniper', recTop, -0.08, info, { railFront: -0.15 - 0.24 });
 }
 
 // Bolt-action precision rifle in a folding chassis
@@ -1150,7 +1160,7 @@ function buildUMP(spec, g, info) {
   box(g, 0.02, 0.02, 0.2, 0, -0.052, 0.235, c, { rx: 0.24 });
   box(g, 0.04, 0.12, 0.02, 0, -0.02, 0.34, c);
   box(g, 0.042, 0.122, 0.008, 0, -0.02, 0.353, 0x141414, RUB);
-  addSight(g, spec.sight, recTop, -0.06, info);
+  addSight(g, spec.sight, recTop, -0.06, info, { railFront: -0.055 - 0.155 });
 }
 function buildP90(spec, g, info) {
   const c = spec.color ?? 0x3a3d33;
@@ -1177,7 +1187,7 @@ function buildP90(spec, g, info) {
   box(m, 0.03, 0.012, 0.29, 0, 0.012, 0.0, BRASS, { metal: 0.6, rough: 0.35 });
   box(m, 0.03, 0.01, 0.02, 0, 0.016, 0.165, BLK);
   box(g, 0.04, 0.032, 0.05, 0, 0.057, -0.065, c);
-  addSight(g, spec.sight ?? 'dot', 0.072, -0.07, info);
+  addSight(g, spec.sight ?? 'dot', 0.072, -0.07, info, { rearRailTop: 0.07 });   // rear sits on the top magazine
 }
 
 // ---------------------------------------------------------------- Launchers
