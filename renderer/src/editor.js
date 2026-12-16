@@ -203,7 +203,9 @@ export class Editor {
     this.grassView = null;         // the level's grass tufts (one InstancedMesh)
     this.fol = null;               // foliage spacing index + blockers, built at a foliage stroke's start
     this.paintSurface = null;      // surface picked in the palette: used by the next shapes placed
-    this.snap = true;
+    // move snap (top bar #ed-snap): grid step in metres, 0 = off; remembered between sessions
+    const savedSnap = localStorage.getItem('fp.edSnap');
+    this.snapStep = savedSnap !== null && [0, 0.1, 0.5, 1, 5, 10].includes(+savedSnap) ? +savedSnap : 0.5;
     this.follow = true;
     this.keys = new Set();
     this.mouse = { x: 0, y: 0, nx: 0, ny: 0, down: -1, lastX: 0, lastY: 0, inCanvas: false };
@@ -730,7 +732,7 @@ export class Editor {
     const d = this.gdrag, o = d.obj, p = this.gizmoParam(d);
     if (p === null) return;
     let { x, y, z } = d.start;
-    const snapY = (v) => (this.snap ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100);
+    const snapY = (v) => (this.snapStep ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100);
     if (d.axis === 'xz') { x = this.snapV(x + p.x - d.p0.x); z = this.snapV(z + p.z - d.p0.z); }
     else {
       const s = p - d.p0;
@@ -783,7 +785,6 @@ export class Editor {
     html += `<div class="ed-group" data-group id="ed-surfaces"><h5>Surfaces</h5><div class="ed-note">Click one to colour the selected shape, and the next shapes you place.</div>
       <div class="ed-swatches">${SURFACE_NAMES.map((n) => `<button data-surf="${n}" title="${n}"><i style="background:${SURFACES[n].base}"></i>${n}</button>`).join('')}</div></div>
     <div class="ed-group"><h5>Options</h5>
-      <label class="check"><input type="checkbox" id="ed-snap"> Snap to 0.5 m grid</label>
       <label class="check"><input type="checkbox" id="ed-follow"> Keep objects on the ground when moving</label>
     </div>`;
     tools.innerHTML = html;
@@ -805,7 +806,8 @@ export class Editor {
     rng('ed-strength', 'strength', (v) => v.toFixed(1));
     $('ed-flath').value = this.brush.flatH;
     $('ed-flath').onchange = () => { this.brush.flatH = Q(clamp(+$('ed-flath').value || 0, H_MIN, H_MAX)); $('ed-flath').value = +this.brush.flatH.toFixed(1); };
-    $('ed-snap').checked = this.snap; $('ed-snap').onchange = () => { this.snap = $('ed-snap').checked; };
+    $('ed-snap').value = String(this.snapStep);
+    $('ed-snap').onchange = () => { this.snapStep = +$('ed-snap').value; localStorage.setItem('fp.edSnap', String(this.snapStep)); $('ed-snap').blur(); };
     $('ed-follow').checked = this.follow; $('ed-follow').onchange = () => { this.follow = $('ed-follow').checked; };
 
     $('ed-env').innerHTML = Object.entries(ENVS).map(([k, e]) => `<option value="${k}">${e.label}</option>`).join('');
@@ -1113,7 +1115,7 @@ export class Editor {
     let cx = 0, cz = 0;
     if (a === 'rot' && list.length > 1) {
       for (const o of list) { cx += o.x; cz += o.z; }
-      cx = this.snapV(cx / list.length); cz = this.snapV(cz / list.length);
+      cx = Math.round(cx / list.length * 2) / 2; cz = Math.round(cz / list.length * 2) / 2;   // pivot on 0.5 m whatever the snap step
     }
     for (const o of list) {
       if (a === 'level') {
@@ -1418,7 +1420,10 @@ export class Editor {
     return best;
   }
 
-  snapV(v) { return this.snap ? Math.round(v * 2) / 2 : Math.round(v * 100) / 100; }
+  snapV(v) {
+    const s = this.snapStep;
+    return Math.round((s ? Math.round(v / s) * s : v) * 100) / 100;   // (the * 100 / 100 trims float noise like 0.30000000000000004)
+  }
 
   newObject(t, x, y, z) {
     const o = { type: t.place, x, y, z, rot: this.placeRot | 0, ...defaultsFor(t.place), ...(t.def || {}) };
