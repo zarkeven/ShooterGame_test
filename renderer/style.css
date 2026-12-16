@@ -260,7 +260,7 @@ label.check { flex-direction: row; align-items: center; gap: 8px; text-transform
   background: rgba(10,12,16,.88); border-bottom: 1px solid #fff2; }
 #ed-name { width: 220px; font-weight: 600; }
 #ed-size { color: #8a96a3; font-variant-numeric: tabular-nums; min-width: 80px; }
-#ed-snap-wrap { display: flex; flex-direction: row; align-items: center; gap: 6px; color: #8a96a3; font-size: 13px; white-space: nowrap; }
+#ed-snap-wrap, #ed-turn-wrap { display: flex; flex-direction: row; align-items: center; gap: 6px; color: #8a96a3; font-size: 13px; white-space: nowrap; }
 .ed-sep { width: 1px; align-self: stretch; background: #fff2; margin: 0 4px; }
 #ed-top [data-ed="play"] { margin-left: auto; }
 #ed-tools, #ed-props { position: absolute; top: 52px; bottom: 34px; width: 232px; overflow-y: auto; padding: 10px;

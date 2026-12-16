@@ -17,7 +17,7 @@
 //              triples, so it fits in
 //              localStorage, a .json file or the LAN welcome message.
 //
-// Every object has x, y (bottom), z and rot (0..3, quarter turns). Shapes keep their size in local terms:
+// Every object has x, y (bottom), z and rot (quarter turns, 0 up to 4, in 1 degree steps: 0.5 = 45 degrees). Shapes keep their size in local terms:
 // w = across, d = along their facing, h = height. Facing for rot r is (-sin, -cos)(r * 90°), the same convention as
 // player yaw, so rot 0 faces -z. Ramps and stairs rise towards their facing.
 import * as THREE from './three.js';
@@ -92,6 +92,15 @@ export const OBJ_TYPES = {
 };
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+// rot in quarter turns, wrapped into [0, 4) and kept to whole degrees
+export function normRot(v) {
+  v = Number.isFinite(+v) ? +v : 0;
+  v = Math.round((((v % 4) + 4) % 4) * 90) / 90;
+  return v >= 4 ? 0 : v;
+}
+// the nearest quarter turn (0..3), and what is left of rot past it in radians (-45..45 degrees)
+export const quarterOf = (o) => Math.round(+o.rot || 0) & 3;
+const restOf = (o) => ((+o.rot || 0) - Math.round(+o.rot || 0)) * Math.PI / 2;
 const num = (v, a, b, def) => (Number.isFinite(+v) ? clamp(+v, a, b) : def);
 
 // ------------------------------------------------------------------ creation
@@ -430,7 +439,7 @@ export function sanitizeObject(o, L) {
   // scenery may stand out in the background; spawns and dummies stay in the playable area
   const inPlay = o.type === 'spawn' || o.type === 'dummy' || !L.bg;
   const hw = L.w / 2 + (inPlay ? 2 : L.bg.mx), hd = L.d / 2 + (inPlay ? 2 : L.bg.mz);
-  const c = { type: o.type, x: num(o.x, -hw, hw, 0), y: num(o.y, (L.bg ? BG_H_MIN : H_MIN) - 2, (L.bg ? BG_H_MAX : H_MAX) + 40, 0), z: num(o.z, -hd, hd, 0), rot: Math.round(num(o.rot, 0, 3, 0)) };
+  const c = { type: o.type, x: num(o.x, -hw, hw, 0), y: num(o.y, (L.bg ? BG_H_MIN : H_MIN) - 2, (L.bg ? BG_H_MAX : H_MAX) + 40, 0), z: num(o.z, -hd, hd, 0), rot: normRot(o.rot) };
   const def = defaultsFor(o.type);
   for (const [key, [a, b]] of Object.entries(T.fields)) {
     c[key] = num(o[key], a, b, def[key] ?? a);
@@ -480,7 +489,7 @@ export const defaultsFor = (type) => DEFAULTS[type] || {};
 // ------------------------------------------------------------------ geometry helpers
 // Footprint size in world axes (quarter turns swap across/along).
 export function extents(o) {
-  const odd = (o.rot | 0) & 1;
+  const odd = quarterOf(o) & 1;
   if (o.type === 'model') {
     const m = getModel(o.model), s = o.scale ?? 1;
     const w = m ? (m.bb[3] - m.bb[0]) * s : 1, d = m ? (m.bb[5] - m.bb[2]) * s : 1;
@@ -552,15 +561,69 @@ function modelled(world, o, fn) {
 // Map-kit pieces are written for s = ±1 (a half turn) and alongX (a quarter turn) at ground level 0: map a level
 // object's rot and y onto that. fn(k, x, z, alongX) with x, z already in the kit's mirrored coordinates.
 function withKit(world, o, fn) {
-  const r = (o.rot | 0) & 3, s = r >= 2 ? -1 : 1;
+  const r = quarterOf(o), s = r >= 2 ? -1 : 1;
   world.buildAt(o.y, () => fn(kit(world, s), s * o.x, s * o.z, (r & 1) === 0));
 }
 const SIDES = ['s', 'w', 'n', 'e'];          // kit wall sides (s = -z, w = -x ...) in quarter-turn order from rot 0's facing
 const LOCAL_SIDE = { f: 0, l: 1, b: 2, r: 3 };
 const FLIP_SIDE = { n: 's', s: 'n', e: 'w', w: 'e' };
 
+// Free rotation: an object is built at its nearest quarter turn (the map kit, stairs and buildings only know those),
+// then turned the rest of the way about its centre: its meshes go into a pivot group, and its collision boxes, which
+// must stay axis-aligned, are replaced by thin slices covering the turned box (sliceTurned). Things that look the same
+// any way round (trees, bushes, barrels, pillars, hanging lamps) are not turned; spawns and dummies just face rot.
+const NO_TURN = new Set(['tree', 'bush', 'barrel', 'pillar', 'hlamp', 'spawn', 'dummy']);
 export function placeObject(world, o, opts = {}) {
-  const r = (o.rot | 0) & 3, yaw = r * Math.PI / 2;
+  const rest = restOf(o);
+  if (Math.abs(rest) < 1e-6 || NO_TURN.has(o.type)) return placeQuarter(world, o, opts);
+  const b0 = world.boxes.length, c0 = world.group.children.length;
+  const out = placeQuarter(world, { ...o, rot: quarterOf(o) }, opts);
+  const pivot = new THREE.Group();
+  pivot.position.set(o.x, 0, o.z); pivot.rotation.y = rest;
+  for (const k of world.group.children.slice(c0)) { k.position.x -= o.x; k.position.z -= o.z; pivot.add(k); }
+  world.group.add(pivot);
+  for (const b of world.boxes.splice(b0)) sliceTurned(b, o.x, o.z, rest, world.boxes);
+  return out;
+}
+
+// Covers box b turned by a (radians about y, |a| <= 45 degrees) round (cx, cz) with axis-aligned slices across its longer
+// world extent. Each slice spans the turned footprint over its width, so the cover is gap-free and sticks out at most
+// SLICE_OVER past the true face (thinner slices the steeper the turn).
+const SLICE_OVER = 0.06, SLICE_MAX = 300;
+export function sliceTurned(b, cx, cz, a, out) {
+  const c = Math.cos(a), s = Math.sin(a);
+  const P = [[b.min.x, b.min.z], [b.max.x, b.min.z], [b.max.x, b.max.z], [b.min.x, b.max.z]]
+    .map(([x, z]) => { const dx = x - cx, dz = z - cz; return [cx + dx * c + dz * s, cz - dx * s + dz * c]; });
+  const ext = [0, 1].map((k) => [Math.min(...P.map((p) => p[k])), Math.max(...P.map((p) => p[k]))]);
+  const u = ext[0][1] - ext[0][0] >= ext[1][1] - ext[1][0] ? 0 : 1, v = 1 - u;
+  const lo = ext[u][0], len = ext[u][1] - ext[u][0];
+  const slope = Math.abs(Math.tan(a));
+  const step = slope < 1e-4 ? len : Math.min(2, Math.max(0.08, SLICE_OVER / slope));
+  const n = Math.min(SLICE_MAX, Math.max(1, Math.ceil(len / step - 1e-6)));
+  for (let i = 0; i < n; i++) {
+    const a0 = lo + len * i / n, a1 = lo + len * (i + 1) / n;
+    let mn = Infinity, mx = -Infinity;
+    for (let k = 0; k < 4; k++) {
+      const p = P[k], q = P[(k + 1) % 4];
+      if (p[u] >= a0 - 1e-9 && p[u] <= a1 + 1e-9) { mn = Math.min(mn, p[v]); mx = Math.max(mx, p[v]); }
+      for (const t of [a0, a1]) {
+        if ((p[u] - t) * (q[u] - t) < 0) {
+          const w = p[v] + (t - p[u]) / (q[u] - p[u]) * (q[v] - p[v]);
+          mn = Math.min(mn, w); mx = Math.max(mx, w);
+        }
+      }
+    }
+    if (!(mx - mn > 1e-4)) continue;
+    const min = new THREE.Vector3(), max = new THREE.Vector3();
+    min.y = b.min.y; max.y = b.max.y;
+    if (u === 0) { min.x = a0; max.x = a1; min.z = mn; max.z = mx; } else { min.z = a0; max.z = a1; min.x = mn; max.x = mx; }
+    const nb = { ...b, min, max }; delete nb._stamp;
+    out.push(nb);
+  }
+}
+
+function placeQuarter(world, o, opts) {
+  const r = quarterOf(o), yaw = (+o.rot || 0) * Math.PI / 2;
   const [W, D] = extents(o);
   switch (o.type) {
     case 'box':

@@ -25,7 +25,7 @@ import { Terrain, terrainMaterial } from './terrain.js';
 import { buildSoldier } from './models.js';
 import {
   newLevel, cloneLevel, placeObject, serializeLevel, deserializeLevel, sanitizeObject,
-  defaultsFor, LevelStore, ENVS, KINDS, SURFACE_NAMES, OBJ_TYPES, H_MIN, H_MAX, SIZE_MIN, SIZE_MAX, MODEL_NAMES,
+  defaultsFor, normRot, LevelStore, ENVS, KINDS, SURFACE_NAMES, OBJ_TYPES, H_MIN, H_MAX, SIZE_MIN, SIZE_MAX, MODEL_NAMES,
   makeBackground, backgroundTerrain, bgGrid, bgHole, cloneBg, BG_CELL, BG_H_MIN, BG_H_MAX, BG_MESH,
   grassMesh, MAX_GRASS, MAX_OBJECTS, GRASS_TINT_OF_KIND, fetchModels,
 } from './level.js';
@@ -150,7 +150,7 @@ function buildView(o) {
   placeObject(sinkWorld(g), o, { editor: true });
   if (o.type === 'dummy') {
     const m = buildSoldier(0, { dummy: true });
-    m.position.set(o.x, o.y, o.z); m.rotation.y = (o.rot | 0) * Math.PI / 2;
+    m.position.set(o.x, o.y, o.z); m.rotation.y = (+o.rot || 0) * Math.PI / 2;
     g.add(m);
   }
   const lights = [];
@@ -206,6 +206,8 @@ export class Editor {
     // move snap (top bar #ed-snap): grid step in metres, 0 = off; remembered between sessions
     const savedSnap = localStorage.getItem('fp.edSnap');
     this.snapStep = savedSnap !== null && [0, 0.1, 0.5, 1, 5, 10].includes(+savedSnap) ? +savedSnap : 0.5;
+    // turn step (top bar #ed-turn): degrees per R press, remembered
+    this.turnStep = [1, 5, 15, 45, 90].includes(+localStorage.getItem('fp.edTurn')) ? +localStorage.getItem('fp.edTurn') : 15;
     this.follow = true;
     this.keys = new Set();
     this.mouse = { x: 0, y: 0, nx: 0, ny: 0, down: -1, lastX: 0, lastY: 0, inCanvas: false };
@@ -807,6 +809,8 @@ export class Editor {
     $('ed-flath').value = this.brush.flatH;
     $('ed-flath').onchange = () => { this.brush.flatH = Q(clamp(+$('ed-flath').value || 0, H_MIN, H_MAX)); $('ed-flath').value = +this.brush.flatH.toFixed(1); };
     $('ed-snap').value = String(this.snapStep);
+    $('ed-turn').value = String(this.turnStep);
+    $('ed-turn').onchange = () => { this.turnStep = +$('ed-turn').value; localStorage.setItem('fp.edTurn', String(this.turnStep)); $('ed-turn').blur(); };
     $('ed-snap').onchange = () => { this.snapStep = +$('ed-snap').value; localStorage.setItem('fp.edSnap', String(this.snapStep)); $('ed-snap').blur(); };
     $('ed-follow').checked = this.follow; $('ed-follow').onchange = () => { this.follow = $('ed-follow').checked; };
 
@@ -1031,6 +1035,7 @@ export class Editor {
     const title = o.type === 'house' ? `${modelLabel(o.model)} building` : o.type === 'model' ? (this.level.models[o.model]?.name || 'Missing model') : T.label;
     let h = `<h5>${escapeHtml(title)}${o.type === 'spawn' ? (o.team ? ' · Opfor' : ' · Blue') : ''}</h5><div class="ed-props-grid">`;
     h += numIn('x', 'X', 0.5, -999, 999) + numIn('y', o.type === 'water' ? 'Y (surface)' : 'Y (bottom)', 0.1, -20, 80) + numIn('z', 'Z', 0.5, -999, 999);
+    h += `<label class="ed-num">Turn °<input type="number" data-k="rotdeg" step="${this.turnStep}" min="-360" max="720" value="${Math.round((+o.rot || 0) * 90)}"></label>`;
     for (const [key, [a, b]] of Object.entries(T.fields)) h += numIn(key, fieldLabel(o, key), T.ints?.includes(key) ? 1 : 0.1, a, b);
     h += '</div>';
     for (const [key, list] of Object.entries(T.choice || {})) {
@@ -1056,7 +1061,7 @@ export class Editor {
       h += m ? `<div class="ed-note">${r2((m.bb[3] - m.bb[0]) * o.scale)} × ${r2((m.bb[4] - m.bb[1]) * o.scale)} × ${r2((m.bb[5] - m.bb[2]) * o.scale)} m · ${modelTris(m).toLocaleString()} triangles. <b>Its shape</b> collides in 25 cm blocks: walls, floors and roofs work, doorways must be at least 1 m wide. Test-play to check it.</div>`
         : `<div class="ed-note warn">This level's copy of the model is missing. Delete it, or import the model again and place that.</div>`;
     }
-    if (o.type === 'house') h += `<div class="ed-note">The front starts facing north (−Z) and R turns it a quarter. Floors are 3.2 m high. Every model has the same collision.</div>`;
+    if (o.type === 'house') h += `<div class="ed-note">The front starts facing north (−Z); R turns it by the top bar's Turn step, or type the angle above. Floors are 3.2 m high. Every model has the same collision.</div>`;
     h += `<div class="ed-row"><button data-act="rot">Rotate <kbd>R</kbd></button><button data-act="ground">To ground <kbd>G</kbd></button></div>
       <button data-act="level" title="Sets the terrain under the object (and 1 m around it) to its bottom height">Level the ground under it <kbd>L</kbd></button>
       <div class="ed-row"><button data-act="dup">Duplicate <kbd>Ctrl D</kbd></button><button data-act="del" class="danger">Delete <kbd>Del</kbd></button></div>`;
@@ -1075,6 +1080,7 @@ export class Editor {
         if (inp.type === 'checkbox') o[k] = inp.checked ? 1 : 0;
         else if (k === 'team') o.team = +inp.value;
         else if (k === 'text') o.text = inp.value.slice(0, 40);
+        else if (k === 'rotdeg') { if (inp.value !== '' && Number.isFinite(+inp.value)) o.rot = normRot(+inp.value / 90); }
         else if (inp.tagName === 'SELECT') o[k] = inp.value;
         else if (inp.value !== '' && Number.isFinite(+inp.value)) o[k] = +inp.value;
         commit();
@@ -1111,7 +1117,9 @@ export class Editor {
     }
     this.checkpoint();
     const shift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-    // a group turns as one, a quarter round its middle (rot + 1 turns a piece +90 degrees about y: x, z -> z, -x)
+    // a group turns as one round its middle (rot + 1 turns a piece +90 degrees about y: x, z -> z, -x). R turns by the
+    // top bar's turn step, Shift+R back the other way
+    const turn = (shift ? -1 : 1) * this.turnStep, tc = Math.cos(turn * Math.PI / 180), ts = Math.sin(turn * Math.PI / 180);
     let cx = 0, cz = 0;
     if (a === 'rot' && list.length > 1) {
       for (const o of list) { cx += o.x; cz += o.z; }
@@ -1130,8 +1138,8 @@ export class Editor {
         continue;
       }
       if (a === 'rot') {
-        o.rot = ((o.rot | 0) + 1) & 3;
-        if (list.length > 1) { const dx = o.x - cx, dz = o.z - cz; o.x = r2(cx + dz); o.z = r2(cz - dx); }
+        o.rot = normRot((+o.rot || 0) + turn / 90);
+        if (list.length > 1) { const dx = o.x - cx, dz = o.z - cz; o.x = r2(cx + dx * tc + dz * ts); o.z = r2(cz - dx * ts + dz * tc); }
       }
       if (a === 'ground') { const y = this.terrainY(o.x, o.z); if (y !== null) o.y = y; }
       if (a === 'up') o.y += shift ? 1 : 0.1;
@@ -1350,7 +1358,7 @@ export class Editor {
         case 'Minus': this.stepStrength(-1); break;
         case 'Equal': this.stepStrength(1); break;
         case 'KeyR':
-          if (t.place) { this.placeRot = ((this.placeRot | 0) + 1) & 3; this.setTool(this.tool); } else this.action('rot');
+          if (t.place) { this.placeRot = normRot((this.placeRot || 0) + (e.shiftKey ? -1 : 1) * this.turnStep / 90); this.setTool(this.tool); } else this.action('rot');
           break;
         case 'KeyG': this.action('ground'); break;
         case 'KeyL': this.action('level'); break;
@@ -1426,7 +1434,7 @@ export class Editor {
   }
 
   newObject(t, x, y, z) {
-    const o = { type: t.place, x, y, z, rot: this.placeRot | 0, ...defaultsFor(t.place), ...(t.def || {}) };
+    const o = { type: t.place, x, y, z, rot: this.placeRot || 0, ...defaultsFor(t.place), ...(t.def || {}) };
     if (this.paintSurface && SHAPES.has(o.type)) o.surface = this.paintSurface;
     // "Car (any)": a random model, the same one the preview under the cursor shows (re-rolled after each car placed)
     if (o.type === 'car' && !t.def?.model) o.model = this.nextCar ||= CAR_MODELS[Math.floor(Math.random() * CAR_MODELS.length)];
