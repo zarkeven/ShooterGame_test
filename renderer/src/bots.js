@@ -593,7 +593,7 @@ class Bot {
 
   fire() {
     const g = this.g, def = this.def, pl = this.player;
-    this.mag--;
+    if (!def.infiniteAmmo) this.mag--;
     const eye = this.eye();
     const fwd = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(pl.pitch, pl.yaw, 0, 'YXZ'));
     const right = new THREE.Vector3(-fwd.z, 0, fwd.x).normalize();

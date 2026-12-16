@@ -557,7 +557,7 @@ class GameServer {
     if (!victim || !victim.alive || this.phase !== 'playing') return;
     if (attacker && attacker.id !== victim.id && victim.protectedUntil > this.now()) return;   // spawn protection
     if (!attacker) return;
-    dmg = Math.max(0, Math.min(dmg, 300));
+    dmg = Math.max(0, Math.min(dmg, DEV_WEAPONS.has(weapon) ? 20000 : 300));   // the dev gun kills through anything
     // a zombie can only claw (or fall: the host clears out a stuck or fallen one that way, see the kill below)
     if (attacker.zombie && attacker.id !== victim.id && (weapon !== 'claw' || dmg > Z_CLAW)) return;
     if (EXPLOSIVES.has(weapon) && victim.perks.has('padding')) dmg *= 0.5;     // Blast Padding

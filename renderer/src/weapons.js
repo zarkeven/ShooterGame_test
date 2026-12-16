@@ -361,10 +361,12 @@ export const WEAPONS = {
   // the server rejects its damage once anyone else has joined. Bots never get it unless the host ticks "Dev".
   devgun: R({
     name: 'DEV-0 Eraser', cat: 'dev', ref: 'Developer test weapon',
-    outline: 'Developer test tool, not a real gun. Every hit is an instant kill at any range, with no spread, no recoil and no falloff. Disabled in LAN matches as soon as another player joins.',
-    dmg: [999, 999, 999], range: [999, 999], head: 1, limb: 1, rpm: 600, mag: 100, reload: 1.0, reloadEmpty: 1.0, reserveMags: 9,
+    outline: 'Developer test tool, not a real gun. Every hit kills at any range, through armor, with no spread, no recoil, no falloff and a magazine that never runs dry. Disabled in LAN matches as soon as another player joins.',
+    // 20000 a hit: the server lets the dev gun past its 300 cap (server.js applyDamage), so even Heavy Armor can't save you
+    infiniteAmmo: true,      // the magazine never empties (weapon.js fire, bots.js fire, hud.js)
+    dmg: [20000, 20000, 20000], range: [999, 999], head: 1, limb: 1, rpm: 600, mag: 100, reload: 1.0, reloadEmpty: 1.0, reserveMags: 9,
     modes: ['auto', 'semi'], hip: 0, ads: 0, moveSpread: 0, adsTime: 0.15, sprintToFire: 0.1, move: 1.0, adsMove: 0.9, adsFov: 1.3,
-    recoil: { v: 0, h: 0, ads: 1, recover: 10, first: 1, kick: 0.006 }, sight: 'dot',
+    recoil: { v: 0, h: 0, ads: 1, recover: 10, first: 1, kick: 0 }, sight: 'dot',
     sound: { type: 'rifle', pitch: 1.5, boom: 0.6 },
     model: { kind: 'ar', fsp: false, glow: 0x47e0ff, magColor: 0x2a1d4a, hgColor: 0x2b2340, len: 0.8, body: 'ar', stock: 'collapsible', hand: 'rail', mag: 'straight', magLen: 0.16, sight: 'dot', color: 0x6a3cc8 },
   }),

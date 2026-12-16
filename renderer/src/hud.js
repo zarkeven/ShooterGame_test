@@ -126,9 +126,9 @@ export class Hud {
     if (def.cat === 'melee') {
       this.el.mag.textContent = '—'; this.el.reserve.textContent = ''; this.el.mag.classList.remove('low');
     } else {
-      this.el.mag.textContent = slot.mag;
-      this.el.reserve.textContent = state.infinite ? '/ ∞' : `/ ${slot.reserve}`;
-      this.el.mag.classList.toggle('low', slot.mag <= Math.max(1, Math.floor(def.mag * 0.25)));
+      this.el.mag.textContent = def.infiniteAmmo ? '∞' : slot.mag;
+      this.el.reserve.textContent = def.infiniteAmmo ? '' : state.infinite ? '/ ∞' : `/ ${slot.reserve}`;
+      this.el.mag.classList.toggle('low', !def.infiniteAmmo && slot.mag <= Math.max(1, Math.floor(def.mag * 0.25)));
     }
     const mode = def.modes[slot.modeIdx];
     this.el.firemode.textContent = { auto: 'AUTO', semi: 'SEMI', burst: `BURST ×${def.burst || 3}`, pump: 'PUMP', bolt: 'BOLT', melee: 'MELEE' }[mode] + (def.modes.length > 1 ? '  [X]' : '');

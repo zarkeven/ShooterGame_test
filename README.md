@@ -359,7 +359,7 @@ Big belts and drums, long reloads, slow to aim and heavy to move with. They're b
 ### Developer
 | Name | Outline |
 |---|---|
-| DEV-0 Eraser | Test tool: instant kill on any hit at any range, no spread, recoil or falloff |
+| DEV-0 Eraser | Test tool: every hit kills (20,000 damage, through armor) at any range, no spread, recoil or falloff, infinite ammo |
 
 It's always usable in the firing range. In a LAN match it only works while the host is the only human. As soon as another player joins, it's disabled for everyone (bots included). Anyone carrying it is switched to the default rifle, and the server ignores its damage. It comes back if everyone else leaves.
 

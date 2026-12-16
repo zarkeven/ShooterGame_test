@@ -300,7 +300,7 @@ export class WeaponController {
 
   fire(player, uncommanded) {
     const s = this.slot, def = s.def;
-    s.mag--;
+    if (!def.infiniteAmmo) s.mag--;
     this.g.hud.setWeapon(s, this);
     this.lastShot = this.time;
     const cam = this.g.camera;
