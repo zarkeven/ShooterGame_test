@@ -6,6 +6,8 @@ name: Release
 on:
   push:
     branches: [main]
+    # issue templates and the label workflow aren't part of the game: no release for them alone
+    paths-ignore: ['.github/ISSUE_TEMPLATE/**', '.github/workflows/issue-labels.yml']
   workflow_dispatch:
 
 permissions:

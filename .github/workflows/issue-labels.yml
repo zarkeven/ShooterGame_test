@@ -1,0 +1,62 @@
+# Lets players tag their own issues (GitHub only lets people with triage access set labels):
+# - the Tags picker on the issue form (.github/ISSUE_TEMPLATE/report.yml) is applied when the issue is opened or edited
+# - the issue's author can comment `/label <tag>[, <tag>...]` or `/unlabel <tag>` on it
+# Any label of the repo can be used this way except the maintainers' own (BLOCKED). Nothing from the issue is run: the
+# text is only matched against label names.
+name: Issue labels
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    if: ${{ !github.event.issue.pull_request }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const BLOCKED = ['invalid', 'question', 'duplicate', 'wontfix'];
+            const issue = context.payload.issue;
+            const all = await github.paginate(github.rest.issues.listLabelsForRepo, { ...context.repo, per_page: 100 });
+            const allowed = all.map((l) => l.name).filter((n) => !BLOCKED.includes(n.toLowerCase()));
+            // the allowed labels named in some text (case-insensitive, whole words, multi-word names included)
+            const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const named = (text) => allowed.filter((n) => new RegExp(`(^|[^\\w])${esc(n)}($|[^\\w])`, 'i').test(text));
+
+            if (context.eventName === 'issues') {
+              // the form's "### Tags" section, up to the next heading
+              const m = /###\s*Tags\s*\n([\s\S]*?)(\n###|$)/.exec(issue.body || '');
+              const add = m ? named(m[1]) : [];
+              if (add.length) await github.rest.issues.addLabels({ ...context.repo, issue_number: issue.number, labels: add });
+              return;
+            }
+
+            const c = context.payload.comment;
+            const cmd = /^\s*\/(un)?label\s+(.+)$/im.exec(c.body || '');
+            if (!cmd) return;
+            if (c.user.login !== issue.user.login) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: issue.number,
+                body: `@${c.user.login} only the person who opened this issue can change its tags with /label.` });
+              return;
+            }
+            const names = named(cmd[2]);
+            if (!names.length) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: issue.number,
+                body: `No tag found in that. You can use: ${allowed.map((n) => '`' + n + '`').join(', ')}.` });
+              return;
+            }
+            if (cmd[1]) {
+              for (const name of names) {
+                try { await github.rest.issues.removeLabel({ ...context.repo, issue_number: issue.number, name }); } catch {}
+              }
+            } else {
+              await github.rest.issues.addLabels({ ...context.repo, issue_number: issue.number, labels: names });
+            }
+            await github.rest.reactions.createForIssueComment({ ...context.repo, comment_id: c.id, content: '+1' });

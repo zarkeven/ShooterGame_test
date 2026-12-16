@@ -1,0 +1,29 @@
+name: Bug, idea or feedback
+description: Report a bug, ask for a feature or tell us what you think. Pick the tags that fit.
+body:
+  - type: dropdown
+    id: tags
+    attributes:
+      label: Tags
+      description: Pick every tag that fits (Feedback is for general feedback; add Gameplay or Level Editor to say what it is about). You can change tags later by commenting `/label <tag>` or `/unlabel <tag>`.
+      multiple: true
+      options:
+        - bug
+        - Feature Request
+        - Gameplay
+        - Level Editor
+        - Feedback
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, or what would you like?
+      description: For a bug, the steps to make it happen and what you expected instead. Screenshots help.
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Build number
+      description: Shown on the main menu under the title (for example "build 45").
