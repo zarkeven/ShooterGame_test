@@ -1,0 +1,3 @@
+# Store every file byte-for-byte (no CRLF/LF conversion), so the hashes the release workflow puts in the update
+# manifest match the files in the exe built from the same commit on any machine.
+* -text

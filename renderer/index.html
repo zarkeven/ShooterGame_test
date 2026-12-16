@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:;">
+<title>Clank War</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div id="scope"><div class="scope-ret"><i class="sr-h"></i><i class="sr-v"></i><i class="sr-l"></i><i class="sr-r"></i><i class="sr-b"></i><i class="sr-dot"></i><i class="sr-chev"></i></div><div id="scope-breath"><span>SHIFT · HOLD BREATH</span><div><i></i></div></div></div>
+  <div id="crosshair"><i class="ch-t"></i><i class="ch-b"></i><i class="ch-l"></i><i class="ch-r"></i><i class="ch-dot"></i></div>
+  <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
+  <div id="dmgnums"></div>
+  <div id="damage-dirs"></div>
+  <div id="vignette"></div>
+  <div id="flash"></div>
+  <div id="killfeed"></div>
+  <div id="chat"><div id="chat-log"></div><div id="chat-row"><span id="chat-mode">All</span><input id="chat-input" type="text" autocomplete="off" spellcheck="false" maxlength="120"><small>Enter send · Esc cancel · Tab all/team</small></div></div>
+  <div id="toast"></div>
+  <div id="topbar">
+    <div class="team-score" id="score-a"><span class="tname">Blue</span><b>0</b></div>
+    <div id="timer">15:00</div>
+    <div class="team-score" id="score-b"><b>0</b><span class="tname">Opfor</span></div>
+    <div id="score-limit">First to 75</div>
+  </div>
+  <div id="weapon-panel">
+    <div id="wname">—</div>
+    <div id="ammoplus"><svg viewBox="0 0 14 22"><path d="M3 1h8v3l1.5 1.5v15.5h-11v-15.5l1.5-1.5z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5 8h4M5 11h4M5 14h4" stroke="currentColor" stroke-width="1.2"/></svg><b>+</b><span></span></div>
+    <div id="ammo"><b id="mag">0</b><span id="reserve">/ 0</span></div>
+    <div id="firemode">AUTO</div>
+    <div id="nades"><span id="tac">Q · Flash ×2</span><span id="leth">E · Frag ×1</span></div>
+  </div>
+  <div id="health"><div id="hpbar"><div id="hpfill"></div></div></div>
+  <div id="hint"></div>
+  <img id="hint-gun" alt="">
+  <div id="center-msg"></div>
+  <div id="minimap-wrap"><canvas id="minimap" width="180" height="180"></canvas></div>
+  <div id="debug"></div>
+</div>
+
+<!-- Scoreboard -->
+<div id="scoreboard" class="hidden">
+  <div class="sb-head"><span id="sb-mode">Team Deathmatch</span><span id="sb-map">Four Square</span><span id="sb-time"></span></div>
+  <div class="sb-teams">
+    <div class="sb-team a"><h3><span>Blue</span><b id="sb-score-a">0</b></h3><table><thead><tr><th>Player</th><th>Score</th><th>K</th><th>D</th><th>A</th><th>K/D</th><th>Ping</th></tr></thead><tbody id="sb-a"></tbody></table></div>
+    <div class="sb-team b"><h3><span>Opfor</span><b id="sb-score-b">0</b></h3><table><thead><tr><th>Player</th><th>Score</th><th>K</th><th>D</th><th>A</th><th>K/D</th><th>Ping</th></tr></thead><tbody id="sb-b"></tbody></table></div>
+  </div>
+</div>
+
+<!-- Death / respawn -->
+<div id="match-banner" class="hidden"></div>
+<div id="killcam" class="hidden"><div class="kc-bar top"></div><div class="kc-bar bottom"></div><div class="kc-text"></div></div>
+<div id="death" class="hidden">
+  <div class="killedby">Killed by <b id="killer-name"></b> <span id="killer-weapon"></span></div>
+  <div id="respawn-timer">Respawning in 3</div>
+  <div class="small">Press <kbd>B</kbd> to change loadout · applies on respawn</div>
+</div>
+
+<!-- Main menu -->
+<div id="menu" class="screen">
+  <div class="menu-inner">
+    <h1>CLANK<span>WAR</span></h1>
+    <div class="subtitle">Prototype build 0.1 · semi-realistic gunplay test</div>
+    <div id="update-bar" class="hidden"><span id="update-text"></span><button id="update-btn" class="hidden"></button></div>
+    <div class="menu-grid">
+      <div class="menu-col">
+        <label>Callsign<input id="name" maxlength="20" value="Operator"></label>
+        <button id="btn-range" class="primary">Firing Range <small>offline · test everything</small></button>
+        <button id="btn-host">Host LAN Match <small>pick the mode, map, players, score, time and weapons</small></button>
+        <div class="join-row"><input id="join-ip" placeholder="Host IP, e.g. 192.168.1.20"><button id="btn-join">Join</button></div>
+        <div id="net-status"></div>
+        <button id="btn-editor">Level Editor <small>sculpt terrain · build with shapes · test-play · host on LAN</small></button>
+        <button id="btn-loadout">Loadout</button>
+        <button id="btn-settings">Settings</button>
+        <button id="btn-quit" class="ghost">Quit</button>
+      </div>
+      <div class="menu-col controls">
+        <h4>Controls</h4>
+        <table>
+          <tr><td>WASD</td><td>Move</td></tr>
+          <tr><td>Shift</td><td>Sprint (double-tap for tactical sprint)</td></tr>
+          <tr><td>Space</td><td>Jump · mantle · vault</td></tr>
+          <tr><td>C / Ctrl</td><td>Crouch · slide while sprinting</td></tr>
+          <tr><td>Z</td><td>Prone</td></tr>
+          <tr><td>Mouse 1 / 2</td><td>Fire / aim down sights</td></tr>
+          <tr><td>R</td><td>Reload</td></tr>
+          <tr><td>1 / 2 / scroll</td><td>Swap weapons</td></tr>
+          <tr><td>3</td><td>Knife</td></tr>
+          <tr><td>V</td><td>Quick melee</td></tr>
+          <tr><td>X</td><td>Toggle fire mode</td></tr>
+          <tr><td>Q</td><td>Throw tactical (hold to cook)</td></tr>
+          <tr><td>E</td><td>Throw lethal (hold to cook)</td></tr>
+          <tr><td>4</td><td>Use killstreak</td></tr>
+          <tr><td>N</td><td>Night vision (perk)</td></tr>
+          <tr><td>B</td><td>Loadout</td></tr>
+          <tr><td>Tab</td><td>Scoreboard</td></tr>
+          <tr><td>Enter / T · Y</td><td>Chat · team chat (in a match)</td></tr>
+          <tr><td>Esc</td><td>Pause</td></tr>
+          <tr><td>F11</td><td>Fullscreen</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Host game setup -->
+<div id="host" class="screen hidden">
+  <div class="menu-inner host-inner">
+    <h2>Host LAN Match</h2>
+    <div class="host-pick"><button id="host-mode-btn">Select Game Mode</button><span id="host-mode-name"></span></div>
+    <div class="host-pick"><button id="host-map-btn">Select Map</button><span id="host-map-name"></span></div>
+    <div class="host-nums zhide">
+      <label class="host-num-players"># of players<input type="number" id="host-players" min="2" max="24" step="2"></label>
+      <label>Victory score<input type="number" id="host-score" min="1" max="999" step="5"></label>
+      <label>Time limit (min)<input type="number" id="host-time" min="1" max="120" step="1"></label>
+    </div>
+    <div class="host-note" id="host-players-note"></div>
+    <div class="bot-row host-bots zhide">
+      <label class="check"><input type="checkbox" id="bots-on" checked> Fill empty slots with AI</label>
+      <select id="bot-diff"><option value="easy">Easy AI</option><option value="normal" selected>Normal AI</option><option value="hard">Hard AI</option><option value="veteran">Veteran AI</option></select>
+    </div>
+    <h4 class="host-h">Allowed weapons:</h4>
+    <div id="host-weapons" class="host-weapons"></div>
+    <div id="host-status"></div>
+  </div>
+  <div class="host-foot">
+    <button id="btn-host-back" class="ghost">Back</button>
+    <button id="btn-host-start" class="primary">Start Game</button>
+  </div>
+  <div id="host-picker" class="hidden"><div class="host-picker-box"><h3></h3><div class="host-picker-list"></div><button class="ghost" data-close>Cancel</button></div></div>
+</div>
+
+<!-- Shown when you're in play but the mouse isn't captured (the browser refused, or it slipped) -->
+<div id="click-lock" class="hidden"><div><b>Click to play</b><span>The mouse isn't captured. Click anywhere to take control · Esc for the menu</span></div></div>
+
+<!-- Pause -->
+<div id="pause" class="screen hidden">
+  <div class="menu-inner narrow">
+    <h2>Paused</h2>
+    <button id="btn-resume" class="primary">Resume</button>
+    <button id="btn-p-editor" class="hidden">Back to Level Editor</button>
+    <button id="btn-p-loadout">Loadout</button>
+    <button id="btn-p-settings">Settings</button>
+    <button id="btn-p-team" class="mp-only">Switch Team</button>
+    <button id="btn-leave" class="ghost">Leave to Menu</button>
+    <div id="pause-info"></div>
+  </div>
+</div>
+
+<!-- Loadout -->
+<div id="loadout" class="screen hidden">
+  <div class="menu-inner wide">
+    <h2>Loadout</h2>
+    <div id="lo-classes"></div>
+    <div class="lo-classrow">
+      <input id="lo-classname" maxlength="24" spellcheck="false" placeholder="Class name">
+    </div>
+    <div class="lo-tabs">
+      <button data-slot="primary" class="active">Primary</button>
+      <button data-slot="secondary">Secondary</button>
+      <button data-slot="lethal">Lethal (E)</button>
+      <button data-slot="tactical">Tactical (Q)</button>
+      <button data-slot="perks">Perks</button>
+      <button data-slot="ks">Killstreaks</button>
+    </div>
+    <div class="lo-body">
+      <div id="lo-list"></div>
+      <div id="lo-detail">
+        <canvas id="lo-preview" width="520" height="220"></canvas>
+        <h3 id="lo-name"></h3>
+        <div id="lo-based"></div>
+        <p id="lo-desc"></p>
+        <div id="lo-stats"></div>
+        <div id="lo-att"></div>
+      </div>
+    </div>
+    <div class="lo-summary" id="lo-summary"></div>
+    <button id="btn-lo-done" class="primary">Done</button>
+  </div>
+</div>
+
+<!-- Gunsmith (gunsmith.js) -->
+<div id="gunsmith" class="hidden">
+  <canvas id="gs-canvas"></canvas>
+  <div class="gs-head">
+    <div id="gs-class"></div>
+    <div class="gs-title">GUNSMITH</div>
+    <h2 id="gs-name"></h2>
+    <div id="gs-kind"></div>
+    <div id="gs-count"></div>
+  </div>
+  <div id="gs-top" class="gs-row"></div>
+  <div id="gs-bottom" class="gs-row"></div>
+  <div id="gs-picker" class="hidden"></div>
+  <div id="gs-stats"></div>
+  <div class="gs-hint">Drag to turn · Scroll to zoom · <a id="gs-reset">Reset view</a></div>
+  <div class="gs-foot">
+    <button id="gs-test" class="primary">Test in Firing Range<small>equips this class</small></button>
+    <button id="gs-clear">Remove All</button>
+    <button id="gs-back">Back <small>Esc</small></button>
+  </div>
+</div>
+
+<!-- Settings -->
+<div id="settings" class="screen hidden">
+  <div class="menu-inner narrow">
+    <h2>Settings</h2>
+    <label class="range">Mouse sensitivity <input type="range" id="set-sens" min="0.2" max="4" step="0.05"><span></span></label>
+    <label class="range">ADS sensitivity multiplier <input type="range" id="set-adssens" min="0.3" max="1.5" step="0.05"><span></span></label>
+    <label class="range">Field of view <input type="range" id="set-fov" min="70" max="110" step="1"><span></span></label>
+    <label class="range">Master volume <input type="range" id="set-vol" min="0" max="1" step="0.05"><span></span></label>
+    <label class="check"><input type="checkbox" id="set-togglecrouch"> Toggle crouch</label>
+    <label class="check"><input type="checkbox" id="set-toggleads"> Toggle ADS</label>
+    <label class="check"><input type="checkbox" id="set-shadows"> Shadows</label>
+    <label class="check"><input type="checkbox" id="set-bloom"> Bloom (glow on bright lights)</label>
+    <label class="check"><input type="checkbox" id="set-debug"> Show debug info</label>
+    <button id="btn-set-done" class="primary">Done</button>
+  </div>
+</div>
+
+<!-- Level editor -->
+<div id="editor" class="hidden">
+  <div id="ed-top">
+    <input id="ed-name" maxlength="40" spellcheck="false" title="Level name">
+    <span id="ed-size"></span>
+    <select id="ed-env" title="Sky and lighting"></select>
+    <button data-ed="bg" title="Add, regenerate or remove the background terrain around the level">Background</button>
+    <button data-ed="buried" title="Delete every spawn that is below the ground (inside the terrain). Ctrl+Z undoes it">Remove buried spawns</button>
+    <span class="ed-sep"></span>
+    <button data-ed="new">New</button>
+    <button data-ed="open">Open</button>
+    <button data-ed="save" title="Ctrl+S">Save</button>
+    <button data-ed="import">Import</button>
+    <button data-ed="export">Export</button>
+    <span class="ed-sep"></span>
+    <button data-ed="undo" title="Ctrl+Z">Undo</button>
+    <button data-ed="redo" title="Ctrl+Y">Redo</button>
+    <span class="ed-sep"></span>
+    <button data-ed="play" class="primary">Test Play</button>
+    <button data-ed="exit" class="ghost">Exit</button>
+  </div>
+  <div id="ed-tools"></div>
+  <div id="ed-props"></div>
+  <div id="ed-status"></div>
+  <div id="ed-toast"></div>
+  <div id="ed-cursor" class="hidden"></div>
+  <div id="ed-marquee" class="hidden"></div>
+  <div id="ed-dialog" class="hidden"></div>
+  <input type="file" id="ed-file" accept=".json,application/json" class="hidden">
+</div>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

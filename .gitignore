@@ -1,0 +1,6 @@
+node_modules/
+dist/
+# raw announcer samples (licensed pack): tools/make-voice.js reads them, the game uses renderer/src/voicelines.js
+tools/voice/*.wav
+# update signing key: lives in the UPDATE_SIGNING_KEY GitHub secret, never in the repo
+*.pem

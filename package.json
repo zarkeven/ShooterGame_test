@@ -1,0 +1,61 @@
+{
+  "name": "frontline-protocol",
+  "productName": "Clank War",
+  "version": "0.1.0",
+  "description": "Semi-realistic FPS prototype with LAN team deathmatch",
+  "main": "main.js",
+  "author": "zarkeven",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "server": "node server.js",
+    "predist": "node tools/bump-build.js",
+    "dist": "electron-builder --win portable",
+    "postdist": "node -e \"const fs=require('fs');for(const p of ['dist/win-unpacked','dist/builder-debug.yml'])fs.rmSync(p,{recursive:true,force:true})\"",
+    "dist:dir": "electron-builder --win dir",
+    "test:server": "node tools/server-test.js",
+    "weapons": "node tools/weapons.mjs",
+    "sim": "node tools/hit-sim.mjs",
+    "release:list": "node tools/release.js list"
+  },
+  "dependencies": {
+    "three": "0.170.0",
+    "ws": "8.18.0"
+  },
+  "devDependencies": {
+    "@electron/fuses": "1.8.0",
+    "electron": "33.2.0",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "com.zarkeven.frontlineprotocol",
+    "productName": "Clank War",
+    "files": [
+      "main.js",
+      "preload.js",
+      "server.js",
+      "cursorclip.js",
+      "updater.js",
+      "renderer/**/*",
+      "node_modules/three/build/three.module.js",
+      "node_modules/ws/**/*",
+      "package.json",
+      "!node_modules/three/{src,examples}/**",
+      "!node_modules/three/build/{three.cjs,three.module.min.js,three.webgpu*}",
+      "!node_modules/*/README.md"
+    ],
+    "electronLanguages": ["en-US"],
+    "compression": "maximum",
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "portable",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "ClankWar.exe"
+    },
+    "afterPack": "tools/fuses.js"
+  }
+}
