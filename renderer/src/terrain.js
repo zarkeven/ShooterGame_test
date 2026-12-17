@@ -58,7 +58,7 @@ export class Terrain {
   // feet stay within a few cm of the drawn ground except on the sides of very steep slopes, which can't be walked up).
   // drawH keeps the drawn heights; h becomes the collision heights. After changing drawH, refreshSmooth(range).
   smoothGround(q = 0.2) {
-    this.drawH = new Float32Array(this.h); this.drawSmooth = Infinity; this.steepRock = true; this.smoothQ = q;
+    this.drawH = new Float32Array(this.h); this.drawSmooth = Infinity; this.smoothQ = q;
     this.refreshSmooth(0, 0, this.nx - 1, this.nz - 1);
   }
   // collision heights for an inclusive cell range whose drawn heights changed (and one cell round: a cell's middle
@@ -199,10 +199,9 @@ export class Terrain {
       const ca = rgbOf(a), cb = rgbOf(b), cc = rgbOf(c), cd = rgbOf(d);
       tri(a, b, c, ca, cb, cc); tri(a, c, d, ca, cc, cd);
     };
-    const groundColor = (k) => (p) => {
-      // steep smoothed slopes read as dirt/rock regardless of the painted kind
-      return tint(KIND_COLORS[this.kind[k]], p[0], p[1], p[2]);
-    };
+    // the painted kind, however steep the ground (smooth ground used to turn rock past 45 degrees; the rock's strata,
+    // sampled only at the cell corners, came out as dark zigzag stripes up tall hills)
+    const groundColor = (k) => (p) => tint(KIND_COLORS[this.kind[k]], p[0], p[1], p[2]);
     // sandstone faces: horizontal strata plus blotches
     const wallColor = (p) => {
       const strata = 0.86 + 0.14 * Math.sin(p[1] * 2.6 + 3 * vnoise(p[0] * 0.15, p[2] * 0.15, 4));
@@ -213,13 +212,7 @@ export class Terrain {
       if (skipK(k)) continue;
       const ax = x0 + i * cell, az = z0 + j * cell, bx = ax + cell, bz = az + cell;
       const c = corner.subarray(cOf(k), cOf(k) + 4);
-      let rgb = groundColor(k);
-      if (this.steepRock) {
-        // smooth ground has no cliff faces: slopes steeper than about 45 degrees turn to rock instead
-        const t = Math.min(1, Math.max(0, ((Math.max(...c) - Math.min(...c)) / cell - 0.9) / 0.8));
-        if (t > 0) { const g = rgb; rgb = (p) => { const a = g(p), b = wallColor(p); return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }; }
-      }
-      quad([ax, c[0], az], [bx, c[1], az], [bx, c[2], bz], [ax, c[3], bz], rgb);
+      quad([ax, c[0], az], [bx, c[1], az], [bx, c[2], bz], [ax, c[3], bz], groundColor(k));
       if (!Number.isNaN(rb[k])) {
         // cave: floor and ceiling
         const gc = (p) => tint(KIND_COLORS[KIND.gravel], p[0], p[1], p[2], 0.55);

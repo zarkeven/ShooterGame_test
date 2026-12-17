@@ -33,6 +33,7 @@ import { IMPORT_EXT, readModelFiles, measureModel, bakeModel, sanitizeModel, mod
 import { SURFACES } from './world.js';
 import { CAR_MODELS, CAR_LABEL } from './vehicles.js';
 import { escapeHtml } from './hud.js';
+import { AssetBrowser } from './assetbrowser.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -253,12 +254,25 @@ export class Editor {
     this.levelId = null;
     this.ray = new THREE.Raycaster();
     this.library = [];             // My models: [{id, name, tris}] from ModelStore
+    this.assetLib = [];            // the built-in model library (assetlib.js): [{key, name, cat, tags, collide, src, id}]
+    this.assetIds = new Set();     // their model ids
+    // the asset browser: every placeable piece with a thumbnail and a turning preview (assetbrowser.js)
+    this.assets = new AssetBrowser({
+      items: () => this.assetItems(),
+      prepare: (id) => (id.startsWith('m-') ? this.ensureModel(id.slice(2)) : null),
+      view: (id) => (TOOL_BY_ID[id] ? buildView(this.newObject(TOOL_BY_ID[id], 0, 0, 0)) : null),
+      onPick: (id) => { if (id.startsWith('m-')) this.pickModelTool(id.slice(2)); else this.setTool(id); },
+      onImport: () => $('ed-modelfile').click(),
+      variant: (id) => (SHAPES.has(TOOL_BY_ID[id]?.place) ? this.paintSurface || '' : ''),      // (newObject paints shapes with it)
+      onRemove: (id) => this.unlistModel(id.slice(2)),
+    });
 
     this.buildUI();
     this.bindInput();
     this.load(newLevel(192, 192, { hills: true, seed: 7 }), null);
     this.dirty = false;
     this.refreshLibrary();
+    this.loadAssetLib();
   }
 
   // ------------------------------------------------------------------ open / close
@@ -272,6 +286,7 @@ export class Editor {
     this.active = false;
     $('editor').classList.add('hidden');
     this.closeDialog();
+    this.assets.hide();
     this.g.renderer.shadowMap.enabled = true;
     this.g.renderer.setClearColor(0x000000, 1);
     this.keys.clear();
@@ -598,7 +613,10 @@ export class Editor {
   }
 
   rebuildObject(o, box = true) {
-    if (o._view) { this.objRoot.remove(o._view); disposeGroup(o._view); }
+    if (o._view) { this.objRoot.remove(o._view); disposeGroup(o._view); o._view = null; }
+    // an object no longer in the level (deleted, or replaced by undo) gets no new view: it would be a ghost nobody can
+    // select
+    if (!this.level.objects.includes(o)) return;
     this.buildObjectView(o);
     if (box && this.selection.includes(o)) this.updateSelBox();
   }
@@ -788,7 +806,8 @@ export class Editor {
   // ------------------------------------------------------------------ UI
   buildUI() {
     const tools = $('ed-tools');
-    let html = `<input type="search" id="ed-find" placeholder="Find a piece…" spellcheck="false">`;
+    // the pieces themselves are picked in the asset browser (assetbrowser.js); the palette keeps the tools
+    let html = '';
     for (const grp of TOOLS) {
       if (grp.terrain) {
         html += `<div class="ed-group ed-terrain"><h5>${grp.group}</h5><div class="ed-modes">`;
@@ -809,16 +828,14 @@ export class Editor {
         </div></div>`;
         continue;
       }
-      html += `<div class="ed-group" data-group><h5>${grp.group}</h5><div class="ed-grid">`;
+      if (grp.group !== 'Edit') continue;
+      html += `<div class="ed-group"><h5>${grp.group}</h5><div class="ed-grid">`;
       for (const t of grp.items) html += `<button data-tool="${t.id}" class="${t.cls || ''}" title="${t.label}${t.key ? ` (${t.key})` : ''}">${t.label}${t.key ? `<kbd>${t.key}</kbd>` : ''}</button>`;
-      html += '</div></div>';
-      if (grp.group === 'Buildings') {
-        html += `<div class="ed-group" data-group id="ed-mymodels"><h5>My models</h5>
-          <button id="ed-model-import" title="Pick an .obj or .fbx file. For an .obj, pick its .mtl and texture images along with it (Ctrl-click)">Import .obj / .fbx…</button>
-          <div class="ed-grid ed-models"></div>
+      html += `</div></div>
+        <div class="ed-group"><h5>Place</h5>
+          <button id="ed-browse" title="Every piece, with a picture and a 3D preview (B). Click one to place it"><span>Browse assets…</span><kbd>B</kbd></button>
           <input type="file" id="ed-modelfile" multiple accept="${IMPORT_EXT.join(',')}" class="hidden">
         </div>`;
-      }
     }
     html += `<div class="ed-group" data-group id="ed-surfaces"><h5>Surfaces</h5><div class="ed-note">Click one to colour the selected shape, and the next shapes you place.</div>
       <div class="ed-swatches">${SURFACE_NAMES.map((n) => `<button data-surf="${n}" title="${n}"><i style="background:${SURFACES[n].base}"></i>${n}</button>`).join('')}</div></div>
@@ -833,7 +850,7 @@ export class Editor {
     $('ed-treestyle').value = this.brush.treeStyle;
     $('ed-treestyle').onchange = () => { this.brush.treeStyle = $('ed-treestyle').value; };
     tools.querySelectorAll('[data-surf]').forEach((b) => { b.onclick = () => this.pickSurface(b.dataset.surf); });
-    $('ed-find').oninput = () => this.filterPalette($('ed-find').value);
+    $('ed-browse').onclick = () => this.assets.show();
     const rng = (id, key, fmt) => {
       const el = $(id);
       el.value = this.brush[key];
@@ -856,7 +873,6 @@ export class Editor {
 
     document.querySelectorAll('#ed-top [data-ed]').forEach((b) => { b.onclick = () => this.command(b.dataset.ed); });
     $('ed-file').onchange = () => { const f = $('ed-file').files[0]; if (f) this.importFile(f); $('ed-file').value = ''; };
-    $('ed-model-import').onclick = () => $('ed-modelfile').click();
     $('ed-modelfile').onchange = () => { const fs = [...$('ed-modelfile').files]; $('ed-modelfile').value = ''; if (fs.length) this.importModel(fs); };
     this.refreshTools();
   }
@@ -867,42 +883,78 @@ export class Editor {
     this.renderModels();
   }
 
-  // the My models buttons: the library, plus models this level uses that aren't in it (from a file or a deleted entry)
-  renderModels() {
-    const box = document.querySelector('#ed-mymodels .ed-models');
-    if (!box || !this.level) return;
-    for (const id of Object.keys(TOOL_BY_ID)) if (id.startsWith('m-')) delete TOOL_BY_ID[id];
+  // My models: the library, plus models this level uses that aren't in it (from a file or a deleted entry) and aren't
+  // from the built-in library. Each is a place tool 'm-<id>', shown in the asset browser.
+  myModels() {
     const items = this.library.map((e) => ({ id: e.id, name: e.name, lib: true }));
-    for (const [id, m] of Object.entries(this.level.models)) if (m && !items.some((e) => e.id === id)) items.push({ id, name: m.name, lib: false });
-    box.innerHTML = items.length ? items.map((e) => `<button data-tool="m-${e.id}" title="${escapeHtml(e.name)}${e.lib ? '' : ' (in this level only: import it again to keep it in My models)'}"><span>${escapeHtml(e.name)}</span>${e.lib ? `<i data-unlist="${e.id}" title="Remove from My models">×</i>` : '<i title="In this level only">·</i>'}</button>`).join('')
-      : '<div class="ed-note">Your imported models show up here, for every level.</div>';
-    for (const e of items) TOOL_BY_ID['m-' + e.id] = { id: 'm-' + e.id, label: e.name, place: 'model', def: { model: e.id } };
-    box.querySelectorAll('[data-tool]').forEach((b) => { b.onclick = () => this.pickModelTool(b.dataset.tool.slice(2)); });
-    box.querySelectorAll('[data-unlist]').forEach((x) => {
-      x.onclick = async (ev) => {
-        ev.stopPropagation();
-        const e = this.library.find((l) => l.id === x.dataset.unlist);
-        if (!e || !window.confirm(`Remove “${e.name}” from My models? Levels that already use it keep it.`)) return;
-        await ModelStore.unlist(e.id).catch(() => {});
-        if (this.tool === 'm-' + e.id) this.setTool('select');
-        this.refreshLibrary();
-      };
-    });
+    for (const [id, m] of Object.entries(this.level?.models || {})) if (m && !this.assetIds.has(id) && !items.some((e) => e.id === id)) items.push({ id, name: m.name, lib: false });
+    return items;
+  }
+  renderModels() {
+    if (!this.level) return;
+    for (const id of Object.keys(TOOL_BY_ID)) if (id.startsWith('m-')) delete TOOL_BY_ID[id];
+    for (const e of this.myModels()) TOOL_BY_ID['m-' + e.id] = { id: 'm-' + e.id, label: e.name, place: 'model', def: { model: e.id } };
     if (!TOOL_BY_ID[this.tool]) this.setTool('select');
     else this.refreshTools();
-    this.filterPalette($('ed-find').value);
+    this.assets.refresh();
+  }
+  async unlistModel(id) {
+    const e = this.library.find((l) => l.id === id);
+    if (!e || !window.confirm(`Remove “${e.name}” from My models? Levels that already use it keep it.`)) return;
+    await ModelStore.unlist(e.id).catch(() => {});
+    if (this.tool === 'm-' + e.id) this.setTool('select');
+    await this.refreshLibrary();
   }
 
   // the model's data has to be in memory before its preview can be drawn
+  async ensureModel(id) {
+    if (getModel(id)) return true;
+    const m = await ModelStore.get(id).catch(() => null);
+    if (!m) return false;
+    registerModel(id, m);
+    return true;
+  }
   async pickModelTool(id) {
-    if (!getModel(id)) {
-      const m = await ModelStore.get(id).catch(() => null);
-      if (!m) { this.toast('That model could not be loaded from storage', true); return; }
-      registerModel(id, m);
-    }
+    if (!(await this.ensureModel(id))) { this.toast('That model could not be loaded from storage', true); return; }
     this.setTool('m-' + id);
   }
 
+  // ------------------------------------------------------------------ built-in model library + asset browser
+  // assetlib.js (made by tools/bake-assets.js) is big, so it loads in the background after the editor starts. Its
+  // models are ordinary 'model' objects: placing one copies it into the level, like My models, so a level carries
+  // every model it uses (to its file and to LAN players). Tools 'a-<key>'.
+  // (lib: an already loaded library, for testing in the preview)
+  async loadAssetLib(lib = null) {
+    if (!lib) try { lib = await import('./assetlib.js'); } catch (e) { console.warn('No model library', e); return; }
+    const cats = lib.ASSET_CATS || [];
+    const list = [];
+    for (const a of lib.ASSETS || []) {
+      let m;
+      try { m = sanitizeModel(a.m); } catch (e) { console.warn('Library model skipped', a.key, e.message); continue; }
+      const id = modelId(m);
+      registerModel(id, m);
+      const e = { key: a.key, name: a.name, cat: a.cat, tags: a.tags || [], src: a.src || '', collide: a.collide || 'shape', id };
+      list.push(e);
+      TOOL_BY_ID['a-' + a.key] = { id: 'a-' + a.key, label: a.name, place: 'model', def: { model: id, collide: e.collide } };
+    }
+    list.sort((x, y) => (cats.indexOf(x.cat) - cats.indexOf(y.cat)) || 0);
+    this.assetLib = list;
+    this.assetIds = new Set(list.map((e) => e.id));
+    this.renderModels();
+  }
+  // everything the asset browser shows, in palette order, then My models, then the library by category
+  assetItems() {
+    const out = [];
+    for (const grp of TOOLS) {
+      if (grp.terrain || grp.group === 'Edit') continue;
+      for (const t of grp.items) out.push({ id: t.id, name: t.label, group: grp.group, tags: [t.place, t.def?.model, t.def?.style].filter((x) => typeof x === 'string') });
+    }
+    for (const e of this.myModels()) out.push({ id: 'm-' + e.id, name: e.name, group: 'My models', src: e.lib ? 'Imported' : 'In this level only (import it again to keep it in My models)', removable: e.lib });
+    for (const e of this.assetLib) {
+      out.push({ id: 'a-' + e.key, name: e.name, group: e.cat, tags: e.tags, src: e.src, note: `Collision: ${{ shape: 'its shape', box: 'its box', none: 'none (decoration)' }[e.collide] || e.collide}. Change it, or the size, in its properties once placed.` });
+    }
+    return out;
+  }
   // Import: read the files, then a dialog to name it, pick its up axis and how tall it is, then bake and store it.
   async importModel(files) {
     this.toast('Reading the model…');
@@ -948,22 +1000,8 @@ export class Editor {
       await this.refreshLibrary();
       if (!TOOL_BY_ID['m-' + id]) { this.library.unshift({ id, name: m.name, tris: modelTris(m) }); this.renderModels(); }
       this.setTool('m-' + id);
-      this.toast(`“${m.name}” is in My models. Click to place it.`);
+      this.toast(`“${m.name}” is in My models (Browse assets). Click the ground to place it.`);
     };
-  }
-
-  // shows only the palette buttons whose label (or group) matches
-  filterPalette(q) {
-    q = q.trim().toLowerCase();
-    document.querySelectorAll('#ed-tools [data-group]').forEach((g) => {
-      const grp = g.querySelector('h5').textContent.toLowerCase();
-      let any = false;
-      g.querySelectorAll('[data-tool], [data-surf]').forEach((b) => {
-        const show = !q || grp.includes(q) || b.textContent.toLowerCase().includes(q);
-        b.classList.toggle('hidden', !show); any ||= show;
-      });
-      g.classList.toggle('hidden', !any);
-    });
   }
 
   // Changes brush size / strength (from keys or the wheel) and keeps the sliders in step.
@@ -1028,6 +1066,9 @@ export class Editor {
 
   refreshTools() {
     document.querySelectorAll('#ed-tools [data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === this.tool));
+    // the Browse button names the piece being placed
+    const placing = TOOL_BY_ID[this.tool]?.place ? TOOL_BY_ID[this.tool].label : null, br = $('ed-browse');
+    if (br) { br.classList.toggle('active', !!placing); br.querySelector('span').textContent = placing ? `Placing: ${placing}` : 'Browse assets…'; }
     document.querySelectorAll('#ed-tools [data-kind]').forEach((b) => b.classList.toggle('active', +b.dataset.kind === this.brush.kind));
     document.querySelectorAll('#ed-tools [data-flat]').forEach((b) => b.classList.toggle('active', b.dataset.flat === this.brush.flatFrom));
     document.querySelectorAll('#ed-tools [data-surf]').forEach((b) => b.classList.toggle('active', b.dataset.surf === this.paintSurface));
@@ -1339,6 +1380,8 @@ export class Editor {
       return twice;
     };
     const apply = (redraw = true) => {
+      // the building was deleted (the selection panel stays usable beside the designer): nothing left to design
+      if (!this.level.objects.includes(o)) { this.closeDialog(); this.refreshProps(); return; }
       Object.assign(o, sanitizeObject(o, this.level));
       this.rebuildObject(o);
       if (redraw) render();
@@ -1750,8 +1793,10 @@ export class Editor {
       $('bd-reset').onclick = () => { delete o.design; apply(false); this.closeDialog(); this.refreshProps(); this.toast('Classic layout'); };
       $('bd-done').onclick = () => { this.closeDialog(); this.refreshProps(); this.refreshStatus(); };
       $('bd-cancel').onclick = () => {
+        // (o keeps its _view, so rebuildObject swaps it out rather than leaving it behind as a ghost)
         for (const k of Object.keys(o)) if (k !== '_view') delete o[k];
-        Object.assign(o, before); delete o._view;
+        const { _view, ...was } = before;
+        Object.assign(o, was);
         if (!before.design) delete o.design;
         this.rebuildObject(o); this.closeDialog(); this.refreshProps();
       };
@@ -1883,7 +1928,9 @@ export class Editor {
       this.cam.dist = clamp(this.cam.dist * Math.pow(1.12, Math.sign(e.deltaY)), 4, 800);
     }, { passive: false });
     window.addEventListener('keydown', (e) => {
-      if (!this.active || !$('ed-dialog').classList.contains('hidden')) return;
+      if (!this.active) return;
+      if (this.assets.open) { this.assets.key(e); return; }
+      if (!$('ed-dialog').classList.contains('hidden')) return;
       if (this.typing()) { if (e.code === 'Escape' || e.code === 'Enter') document.activeElement.blur(); return; }
       this.keys.add(e.code);
       const ctrl = e.ctrlKey || e.metaKey;
@@ -1895,6 +1942,7 @@ export class Editor {
       const t = TOOL_BY_ID[this.tool];
       switch (e.code) {
         case 'KeyV': this.setTool('select'); break;
+        case 'KeyB': e.preventDefault(); this.assets.show(); break;
         case 'Digit1': this.setTool('raise'); break;
         case 'Digit2': this.setTool('lower'); break;
         case 'Digit3': this.setTool('flatten'); break;

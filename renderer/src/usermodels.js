@@ -175,8 +175,11 @@ function voxelize(m, scale, c) {
   const [bx0, by0, bz0, bx1, by1, bz1] = m.bb.map((v) => v * scale);
   const nx = Math.max(1, Math.ceil((bx1 - bx0) / c) + 1), ny = Math.max(1, Math.ceil((by1 - by0) / c) + 1), nz = Math.max(1, Math.ceil((bz1 - bz0) / c) + 1);
   const cells = new Map();      // cell index -> [ymin, ymax, xmin, xmax, zmin, zmax] of the samples in it
+  // (clamped at both ends: a sample on a face at the very edge of the bounds can land a hair outside them in floating
+  // point, and a cell index of -1 would wrap into a cell that doesn't exist)
+  const cl = (v, n) => Math.max(0, Math.min(n - 1, v));
   const mark = (x, y, z) => {
-    const i = Math.min(nx - 1, Math.floor((x - bx0) / c)), j = Math.min(ny - 1, Math.floor((y - by0) / c)), k = Math.min(nz - 1, Math.floor((z - bz0) / c));
+    const i = cl(Math.floor((x - bx0) / c), nx), j = cl(Math.floor((y - by0) / c), ny), k = cl(Math.floor((z - bz0) / c), nz);
     const key = (k * nx + i) * ny + j, e = cells.get(key);
     if (!e) cells.set(key, [y, y, x, x, z, z]);
     else {

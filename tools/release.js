@@ -20,6 +20,7 @@ const ROOT = path.join(__dirname, '..');
 const ASSET = [
   /^renderer\/style\.css$/,
   /^renderer\/src\/(models|usermodels|zombiemodel|buildings|vehicles)\.js$/,     // gun / soldier / building / car models
+  /^renderer\/src\/assetlib\.js$/,                                                  // level editor model library (data only, made by tools/bake-assets.js)
   /^renderer\/src\/(maps|map_[a-z0-9_]+|trench|terrain)\.js$/,                     // maps, map kit, terrain + props
   /^renderer\/src\/(voicelines|audio)\.js$/,                                        // announcer + sounds
   /^renderer\/src\/(reloadanim|reload3p)\.js$/,                                     // reload animations

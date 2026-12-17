@@ -4,3 +4,5 @@ dist/
 tools/voice/*.wav
 # update signing key: lives in the UPDATE_SIGNING_KEY GitHub secret, never in the repo
 *.pem
+# downloaded model packs (raw zips + extracted): tools/bake-assets.js copies the files it uses into tools/assets/src
+tools/assets/downloads/
