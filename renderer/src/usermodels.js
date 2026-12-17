@@ -114,7 +114,7 @@ function decodeParts(m) {
     }
     if (p.k) geo.setAttribute('color', new THREE.BufferAttribute(fromB64(p.k), 3, true));
     const idx = aligned(fromB64(p.i));
-    geo.setIndex(new THREE.BufferAttribute(p.w === 4 ? view(idx, Uint32Array) : view(idx, Uint16Array), 1));
+    geo.setIndex(new THREE.BufferAttribute(cleanTris(pos, geo.attributes.normal.array, p.w === 4 ? view(idx, Uint32Array) : view(idx, Uint16Array)), 1));
     geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({ color: p.c, roughness: 0.85, metalness: 0, vertexColors: !!p.k, side: p.s ? THREE.DoubleSide : THREE.FrontSide });
     if (p.t) {
@@ -126,6 +126,26 @@ function decodeParts(m) {
     if (p.o) { mat.transparent = true; mat.opacity = p.o; mat.depthWrite = false; }
     return { geo, mat, shadow: !p.o };
   });
+}
+
+// A zero-area triangle draws nothing, but it has no direction, so its normal is (0, 0, 0), and normalize(0) in the
+// lighting shader is NaN. When rounding lets such a sliver touch a pixel (it depends on the view, so it flickers), the
+// bloom pass smears that NaN into a black box, up to the whole screen (Redwater Crossing's satellite dish did it).
+// bakeModel leaves them out; this does the same for models baked before it did (in saved levels and My models):
+// returns the index without zero-area triangles, and gives any corner left without a normal its face's (nrm is the
+// part's Int8 normals, changed in place).
+function cleanTris(pos, nrm, idx) {
+  const keep = [];
+  for (let t = 0; t + 2 < idx.length; t += 3) {
+    const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, L = Math.hypot(nx, ny, nz);
+    if (!(L > 1e-6 * Math.max(ux * ux + uy * uy + uz * uz, vx * vx + vy * vy + vz * vz))) continue;
+    for (const k of [a, b, c]) if (!nrm[k] && !nrm[k + 1] && !nrm[k + 2]) { nrm[k] = Math.round(nx / L * 127); nrm[k + 1] = Math.round(ny / L * 127); nrm[k + 2] = Math.round(nz / L * 127); }
+    keep.push(idx[t], idx[t + 1], idx[t + 2]);
+  }
+  return keep.length === idx.length ? idx : new idx.constructor(keep);
 }
 
 // The model's meshes in a group (geometry and materials shared by every instance: dispose nothing), or null if the
@@ -384,7 +404,8 @@ export function bakeModel(root, opts) {
   root.updateMatrixWorld(true);
   const parts = new Map();      // material key -> { mat, pos: [], nrm: [], uv: [], col: [] }
   const texCache = new Map();
-  const v = new THREE.Vector3(), nm = new THREE.Matrix3();
+  const v = new THREE.Vector3(), nm = new THREE.Matrix3(), corner = [0, 1, 2].map(() => new THREE.Vector3());
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), face = new THREE.Vector3();
   let tris = 0;
   root.traverse((o) => {
     if (!o.isMesh || !o.geometry?.attributes.position || o.visible === false) return;
@@ -410,9 +431,18 @@ export function bakeModel(root, opts) {
       for (let t = grp.start; t + 2 < end; t += 3) {
         const tri = [0, 1, 2].map((k) => (g.index ? g.index.getX(t + k) : t + k));
         if (flip) tri.reverse();
-        for (const i of tri) {
-          v.fromBufferAttribute(P, i).applyMatrix4(W); part.pos.push(v.x, v.y, v.z);
-          v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize(); part.nrm.push(v.x || 0, v.y || 0, v.z || 0);
+        // a zero-area triangle draws nothing and has no normal: leave it out (see cleanTris); a corner with no
+        // normal of its own takes the face's
+        tri.forEach((i, k) => corner[k].fromBufferAttribute(P, i).applyMatrix4(W));
+        e1.subVectors(corner[1], corner[0]); e2.subVectors(corner[2], corner[0]);
+        face.crossVectors(e1, e2);
+        if (!(face.length() > 1e-6 * Math.max(e1.lengthSq(), e2.lengthSq()))) continue;
+        face.normalize();
+        for (const [k, i] of tri.entries()) {
+          part.pos.push(corner[k].x, corner[k].y, corner[k].z);
+          v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize();
+          if (!(v.lengthSq() > 0.25)) v.copy(face);
+          part.nrm.push(v.x, v.y, v.z);
           if (part.tex) { const [rx, ry, ox, oy] = part.rep; part.uv.push(T.getX(i) * rx + ox, T.getY(i) * ry + oy); }
           if (vc) part.col.push(K.getX(i), K.getY(i), K.getZ(i));
         }
