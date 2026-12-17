@@ -326,7 +326,7 @@ function decodeGrass(str, L) {
 // and untouched. Keeps position, normal, uv and colour (read through the attribute, so packed model data works).
 const MERGE_ATTRS = [['position', 3], ['normal', 3], ['uv', 2], ['color', 3]];
 const MERGE_MODEL_TRIS = 5000;                   // models up to this size are merged too (trees, bushes, props)
-function mergeStatic(parent, roots) {
+export function mergeStatic(parent, roots) {
   if (roots.length < 2) return;
   const byMat = new Map();
   for (const r of roots) {

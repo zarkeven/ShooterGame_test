@@ -474,5 +474,6 @@ import { buildRuins } from './map_ruins.js';
 import { buildOffices } from './map_offices.js';
 import { buildTrench } from './map_trench.js';
 import { buildHollow } from './map_hollow.js';
-export const MAPS = { range: buildRange, foursquare: buildFourSquare, kestrel: buildKestrel, harrow: buildHarrow, kiln: buildKiln, marrow: buildMarrow, docks: buildDocks, sirocco: buildSirocco, frost: buildFrost, ruins: buildRuins, offices: buildOffices, trench: buildTrench, hollow: buildHollow };
+import { buildCrossing } from './map_crossing.js';
+export const MAPS = { range: buildRange, foursquare: buildFourSquare, kestrel: buildKestrel, harrow: buildHarrow, kiln: buildKiln, marrow: buildMarrow, docks: buildDocks, sirocco: buildSirocco, frost: buildFrost, ruins: buildRuins, offices: buildOffices, trench: buildTrench, hollow: buildHollow, crossing: buildCrossing };
 export { THREE };

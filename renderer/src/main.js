@@ -147,6 +147,7 @@ function hostMaps(mode = hostCfg.mode) {
     { id: 'ruins', name: 'Verdant Ruins', desc: 'Built-in · 140 × 100 m jungle temple · 6v6–8v8' },
     { id: 'trench', name: 'Ashfield Line', desc: 'Built-in · 144 × 96 m WW1 trench lines · saps, sunken lanes, 6v6–8v8' },
     { id: 'frost', name: 'Frostline Station', desc: 'Built-in · 150 × 100 m arctic outpost · long range, 6v6–8v8' },
+    { id: 'crossing', name: 'Redwater Crossing', desc: 'Built-in · 124 × 84 m river crossing · asymmetric: hill firebase vs farm, 5v5–6v6' },
     { id: 'kiln', name: 'Kiln Yard', desc: 'Built-in · 64 × 48 m brickworks · close quarters, best for 4v4–6v6' },
     { id: 'harrow', name: 'Harrow Peaks', desc: 'Built-in · 196 × 124 m highlands · gorge to peak, best for 8v8–12v12' },
   ];

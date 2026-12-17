@@ -17,6 +17,9 @@ export const SPEEDS = {
   strafe: 0.85,     // pure sideways movement
 };
 const STEP = 0.5;
+const SHOULDERS = [0, -0.24, 0.24];   // findMantle's rays, sideways from the body's centre line
+const MANTLE_DEPTHS = [0.12, 0.03, -0.15];   // how far past the ledge's edge a mantle lands (beyond the body's half-width;
+                                             // the last straddles the edge, for a narrow step)
 
 export class Player {
   constructor() {
@@ -269,12 +272,13 @@ export class Player {
         if (this.fits(world, up, this.height)) { this.pos.copy(up); return; }
       }
     }
-    // resolve against all overlapping boxes
-    const boxes = world.query(bb.min, bb.max);
+    // resolve against all overlapping boxes. A box we were already deep inside (sunk into a floor's edge) would put us
+    // out at its near side, maybe metres back: never undo more than this move (moveY's push-out sorts the overlap out)
+    const boxes = world.query(bb.min, bb.max), start = this.pos[axis] - amount;
     for (const b of boxes) {
       if (bb.max.y <= b.min.y + 0.0005 || bb.min.y >= b.max.y - 0.0005) continue;
-      if (amount > 0) this.pos[axis] = Math.min(this.pos[axis], b.min[axis] - HALF - 0.0005);
-      else this.pos[axis] = Math.max(this.pos[axis], b.max[axis] + HALF + 0.0005);
+      if (amount > 0) this.pos[axis] = Math.min(this.pos[axis], Math.max(start, b.min[axis] - HALF - 0.0005));
+      else this.pos[axis] = Math.max(this.pos[axis], Math.min(start, b.max[axis] + HALF + 0.0005));
     }
     this.vel[axis] = 0;
   }
@@ -315,26 +319,33 @@ export class Player {
   findMantle(world, probe = 1.0) {
     const f = this.forward();
     const reach = HALF + probe;
-    let hit = null;
-    for (let h = 0.2; h <= 2.45; h += 0.12) {
-      const o = new THREE.Vector3(this.pos.x, this.pos.y + h, this.pos.z);
-      const hh = world.raycast(o, f, reach);
-      if (hh && Math.abs(hh.normal.y) < 0.5) { hit = hh; break; }
+    // measure from where we jumped, so a jump can't extend the max mantle height
+    const base = this.onGround ? this.pos.y : Math.min(this.pos.y, this.lastGroundY ?? this.pos.y);
+    // rays from the middle and both shoulders: a ledge in front of one shoulder (a rock's corner) stops us just the same
+    const side = new THREE.Vector3(-f.z, 0, f.x);
+    let hit = null, hitS = 0;
+    for (let h = 0.2; h <= 2.45 && !hit; h += 0.12) {
+      for (const s of SHOULDERS) {
+        const o = new THREE.Vector3(this.pos.x + side.x * s, this.pos.y + h, this.pos.z + side.z * s);
+        const hh = world.raycast(o, f, reach);
+        if (!hh || Math.abs(hh.normal.y) >= 0.5) continue;
+        // a face too low to climb (a step at the foot of a rise, terrain) doesn't end the search: look over it
+        if (hh.box.max.y - base < 0.55 || hh.box.max.y - this.pos.y < 0.3) continue;
+        if (!hit || hh.t < hit.t) { hit = hh; hitS = s; }
+      }
     }
     if (!hit) return null;
     const box = hit.box;
     const top = box.max.y;
-    // measure from where we jumped, so a jump can't extend the max mantle height
-    const base = this.onGround ? this.pos.y : Math.min(this.pos.y, this.lastGroundY ?? this.pos.y);
     const ledge = top - base;
     if (top - this.pos.y < 0.3) return null;
     if (ledge < 0.55 || ledge > 2.35) return null;
-    // space above the ledge where we are going to pass
-    const hp = hit.point.clone();
+    // where the ledge is on our centre line (the hit may be a shoulder's)
+    const hp = hit.point.clone().addScaledVector(side, -hitS);
 
     // vault check: thin & low
     if (ledge <= 1.3) {
-      const inside = new THREE.Vector3(hp.x, top - 0.05, hp.z);
+      const inside = new THREE.Vector3(hit.point.x, top - 0.05, hit.point.z);
       // exit distance through the box along f
       const tx = f.x > 0 ? (box.max.x - inside.x) / f.x : f.x < 0 ? (box.min.x - inside.x) / f.x : Infinity;
       const tz = f.z > 0 ? (box.max.z - inside.z) / f.z : f.z < 0 ? (box.min.z - inside.z) / f.z : Infinity;
@@ -353,19 +364,28 @@ export class Player {
         }
       }
     }
-    // mantle onto top
-    const onto = hp.clone().addScaledVector(f, HALF + 0.12);
-    onto.y = top;
-    // there must be a surface under the landing spot (top of this or another box)
-    let h = null;
-    if (this.fits(world, onto, HEIGHTS.stand)) h = 'stand';
-    else if (this.fits(world, onto, HEIGHTS.crouch)) h = 'crouch';
-    if (!h) return null;
+    // mantle onto top. Ground that keeps rising past the edge (terrain, rubble, a car's cabin behind the bonnet): land
+    // on the highest top under the landing spot that's still within reach, counting only what rises from the ledge up
+    // (not a lintel or a bar over it). If we don't fit there, try landing nearer the edge.
+    const reachTop = base + 2.35;
+    let onto = null, land = top, h = null;
+    for (const depth of MANTLE_DEPTHS) {
+      const p = hp.clone().addScaledVector(f, HALF + depth);
+      p.y = top;
+      const lb = this.aabb(p, reachTop - top + 0.01);
+      let y = top;
+      for (const q of world.query(lb.min, lb.max)) if (q.max.y > y && q.max.y <= reachTop + 0.001 && q.min.y <= top + 0.05) y = q.max.y;
+      p.y = y;
+      if (this.fits(world, p, HEIGHTS.stand)) h = 'stand';
+      else if (this.fits(world, p, HEIGHTS.crouch)) h = 'crouch';
+      if (h) { onto = p; land = y; break; }
+    }
+    if (!onto) return null;
     // clearance above our current head up to the ledge top
     const cmin = new THREE.Vector3(this.pos.x - HALF, this.pos.y + 0.2, this.pos.z - HALF);
-    const cmax = new THREE.Vector3(this.pos.x + HALF, top + HEIGHTS.mantle, this.pos.z + HALF);
+    const cmax = new THREE.Vector3(this.pos.x + HALF, land + HEIGHTS.mantle, this.pos.z + HALF);
     if (world.overlaps(cmin, cmax, 0.001)) return null;
-    return { type: 'mantle', top, target: onto, stance: h, dur: 0.3 + ledge * 0.17 };
+    return { type: 'mantle', top: land, target: onto, stance: h, dur: 0.3 + (land - base) * 0.17 };
   }
 
   startMantle(m) {

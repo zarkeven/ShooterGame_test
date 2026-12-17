@@ -19,7 +19,7 @@ const EXPLOSIVES = new Set(['frag', 'sticky', 'impact', 'claymore', 'molotov', '
 // Developer weapons only work while there is a single human in the match.
 const DEV_WEAPONS = new Set(['devgun']);
 const TEAM_SIZE = 6;             // AI fills each team up to this many
-const BUILTIN_MAPS = ['kestrel', 'harrow', 'kiln', 'marrow', 'docks', 'sirocco', 'frost', 'ruins', 'offices', 'trench', 'hollow'];   // hollow: a Zombies map
+const BUILTIN_MAPS = ['kestrel', 'harrow', 'kiln', 'marrow', 'docks', 'sirocco', 'frost', 'ruins', 'offices', 'trench', 'hollow', 'crossing'];   // hollow: a Zombies map
 // perks the server applies (the rest are client-side; see renderer/src/perks.js)
 // dropped guns: despawn once older than DROP_LIFE and nobody alive is within DROP_KEEP metres
 const DROP_LIFE = 60, DROP_KEEP = 10, DROP_REACH = 3.5, MAX_DROPS = 60;

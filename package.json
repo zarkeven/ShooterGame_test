@@ -16,7 +16,8 @@
     "test:server": "node tools/server-test.js",
     "weapons": "node tools/weapons.mjs",
     "sim": "node tools/hit-sim.mjs",
-    "release:list": "node tools/release.js list"
+    "release:list": "node tools/release.js list",
+    "maplib": "node tools/bake-maplib.js"
   },
   "dependencies": {
     "three": "0.170.0",

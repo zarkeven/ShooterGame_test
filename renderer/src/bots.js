@@ -37,13 +37,19 @@ const rand = (a, b) => a + Math.random() * (b - a);
 // ------------------------------------------------------------------ navigation: multi-level grid + A*
 // Each grid column can hold several standable surfaces (ground, a crate top, an upper floor, a catwalk, a sunken
 // floor). Surfaces in neighbouring columns link the way the player controller can move between them:
-//   walk  - height change within WALK_DY (flat ground, stairs)
-//   climb - up a ledge the controller can mantle (<= CLIMB_DY), orthogonal neighbours only
-//   drop  - walk off an edge down to a lower surface (<= DROP_DY)
+//   walk  - the body gets there stepping up at most STEP_UP at a time, nothing in the way (flat ground, stairs, slopes)
+//   climb - up a ledge the controller can mantle (<= CLIMB_DY, a jump), orthogonal neighbours only
+//   drop  - walk off an edge down to a lower surface (<= DROP_DY), with room to step off at your own height
 // A surface with less than standing headroom (but enough to crouch) is a crouch node (e.g. the vent).
 // So anywhere a player can get to by walking, climbing, dropping or crouching, a bot can path to as well.
 const WALK_DY = 0.85, CLIMB_DY = 2.3, DROP_DY = 5.5;
 const NAV_HALF = 0.3, STAND_H = 1.75, CROUCH_H = 1.15;
+const STEP_UP = 0.5;                              // the player controller's step-up (player.js STEP): more is a jump
+const MIN_SUP = 0.2;                              // a climb or drop lands on a surface holding at least this much of the body
+const ARRIVE_DY = 0.65, ARRIVE_R = 0.35;          // see reached()
+const LINE_SLACK = 0.06;                          // how far off a smoothed straight line a bot may stray (lineWalkable)
+const DIRS8 = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
+const DIR_OF = [[0, 3, 5], [1, -1, 6], [2, 4, 7]];   // DIR_OF[dx + 1][dz + 1] = index in DIRS8
 
 export class NavGrid {   // exported for tools/map-check.browser.js
   constructor(world, cell = 0.75) {
@@ -63,20 +69,26 @@ export class NavGrid {   // exported for tools/map-check.browser.js
       for (const q of list) if (x1 < q.max.x && x2 > q.min.x && y1 < q.max.y && y2 > q.min.y && z1 < q.max.z && z2 > q.min.z) return true;
       return false;
     };
-    const ys = [], cells = [], crouch = [], ceils = [];
+    const ys = [], cells = [], crouch = [], ceils = [], sups = [];
     const perCell = new Array(nx * nz);
     for (let iz = 0; iz < nz; iz++) {
       for (let ix = 0; ix < nx; ix++) {
         const cx = this.x0 + (ix + 0.5) * cell, cz = this.z0 + (iz + 0.5) * cell;
         const list = buckets[Math.floor((cz - b.minZ) / BK) * bnx + Math.floor((cx - b.minX) / BK)];
         // anything under the body footprint can hold you up (the player controller collides with its whole box)
+        // (and how much of it: `ov` = the smaller side of the overlap, so a crate's corner or a fence top is a sliver)
         const tops = [];
-        for (const q of list) if (cx + NAV_HALF > q.min.x && cx - NAV_HALF < q.max.x && cz + NAV_HALF > q.min.z && cz - NAV_HALF < q.max.z) tops.push(q.max.y);
-        tops.sort((a, c) => a - c);
+        for (const q of list) {
+          const ox = Math.min(cx + NAV_HALF, q.max.x) - Math.max(cx - NAV_HALF, q.min.x), oz = Math.min(cz + NAV_HALF, q.max.z) - Math.max(cz - NAV_HALF, q.min.z);
+          if (ox > 0 && oz > 0) tops.push({ y: q.max.y, ov: Math.min(ox, oz) });
+        }
+        tops.sort((a, c) => a.y - c.y);
         let ids = null, lastY = -Infinity;
-        for (const y of tops) {
+        for (const { y } of tops) {
           if (y - lastY < 0.05) continue;
           lastY = y;
+          let ov = 0;
+          for (const t of tops) if (Math.abs(t.y - y) < 0.05 && t.ov > ov) ov = t.ov;
           const x1 = cx - NAV_HALF, x2 = cx + NAV_HALF, z1 = cz - NAV_HALF, z2 = cz + NAV_HALF;
           let c = 0;
           if (blocked(list, x1, y + 0.05, z1, x2, y + STAND_H, z2)) {
@@ -87,13 +99,14 @@ export class NavGrid {   // exported for tools/map-check.browser.js
           let ceil = 999;
           for (const q of list) if (x1 < q.max.x && x2 > q.min.x && z1 < q.max.z && z2 > q.min.z && q.min.y > y + 0.05) ceil = Math.min(ceil, q.min.y);
           (ids ||= []).push(ys.length);
-          ys.push(y); cells.push(iz * nx + ix); crouch.push(c); ceils.push(ceil);
+          ys.push(y); cells.push(iz * nx + ix); crouch.push(c); ceils.push(ceil); sups.push(ov);
         }
         perCell[iz * nx + ix] = ids;
       }
     }
     this.y = Float32Array.from(ys); this.cellOf = Int32Array.from(cells); this.crouch = Uint8Array.from(crouch);
     this.ceil = Float32Array.from(ceils);
+    this.sup = Float32Array.from(sups);   // how much of the body's footprint the surface holds (see `ov`)
     this.count = ys.length;
     // CSR: nodes of cell i are cellNodes[cellStart[i] .. cellStart[i + 1])
     this.cellStart = new Int32Array(nx * nz + 1);
@@ -101,8 +114,66 @@ export class NavGrid {   // exported for tools/map-check.browser.js
     for (let i = 0; i < nx * nz; i++) { this.cellStart[i] = flat.length; if (perCell[i]) flat.push(...perCell[i]); }
     this.cellStart[nx * nz] = flat.length;
     this.cellNodes = Int32Array.from(flat);
-    // only surfaces you can reach from a spawn count as places to go
-    this.reach = this.flood(world.spawns.any.map((s) => this.nodeAt(s.p)));
+    // Walk links checked against the real boxes: the body is moved from one surface to the next in small steps the way
+    // the player controller moves (up at most a step at a time, down at most WALK_DY), held up by what's under most of
+    // the body, and nothing may stand in its way up to head height (crouch height for crouch nodes). The grid's columns are coarser than the terrain's (0.75 m vs 0.5 m), so a column-to-column height
+    // change says little: two 0.4 m terrace steps pass, one 0.6 m step doesn't (that needs a jump: a climb link).
+    // walk[n * 8 + d] = the node walked to in direction d, or -1 (DIRS order).
+    // where the body ends up standing (feet y) with its footprint at x, z coming from feet height y, or null if it
+    // can't be there (wall, step too high, nothing under it)
+    // (blocked by what's in a `half` footprint, held up by what's in a `supHalf` one)
+    const step = this.stepTo = (x, z, y, crouchH, half = NAV_HALF, supHalf = half) => {
+      if (x < b.minX || z < b.minZ || x >= b.maxX || z >= b.maxZ) return null;
+      const list = buckets[Math.floor((z - b.minZ) / BK) * bnx + Math.floor((x - b.minX) / BK)];
+      if (!list) return null;
+      const x1 = x - half, x2 = x + half, z1 = z - half, z2 = z + half;
+      let sup = -Infinity;
+      for (const q of list) {
+        if (!(x1 < q.max.x && x2 > q.min.x && z1 < q.max.z && z2 > q.min.z)) continue;
+        if (q.max.y <= y + STEP_UP + 0.02) {
+          if (q.max.y > sup && x - supHalf < q.max.x && x + supHalf > q.min.x && z - supHalf < q.max.z && z + supHalf > q.min.z) sup = q.max.y;
+        } else if (q.min.y < y + crouchH) return null;          // in the way: higher than a step, lower than the head
+      }
+      return sup === -Infinity ? null : sup;
+    };
+    this.walk = new Int32Array(this.count * 8).fill(-1);
+    this.exit = new Uint8Array(this.count);   // bit d: can step off toward DIRS8[d] (orthogonal ones only)
+    for (let n = 0; n < this.count; n++) {
+      const c = this.cellOf[n], cx = c % nx, cz = (c - cx) / nx, yn = this.y[n];
+      const ax = this.x0 + (cx + 0.5) * cell, az = this.z0 + (cz + 0.5) * cell;
+      for (let d = 0; d < 8; d++) {
+        const [dx, dz] = DIRS8[d], x = cx + dx, z = cz + dz;
+        if (x < 0 || z < 0 || x >= nx || z >= nz) continue;
+        const j = z * nx + x;
+        for (let k = this.cellStart[j]; k < this.cellStart[j + 1]; k++) {
+          const m = this.cellNodes[k];
+          if (Math.abs(this.y[m] - yn) > WALK_DY) continue;
+          const crouchH = (this.crouch[n] || this.crouch[m] ? CROUCH_H : STAND_H) - 0.1;
+          let y = yn, ok = true;
+          const S = dx && dz ? 4 : 3;
+          for (let s = 1; s <= S && ok; s++) {
+            // held up by what's under most of the body: a bot isn't exactly on the line, and a node can sit on a sliver
+            // of floor at the edge of a hole
+            const t = s / S, ny = step(ax + dx * cell * t, az + dz * cell * t, y, crouchH, NAV_HALF, NAV_HALF - LINE_SLACK * 1.5);
+            if (ny === null || y - ny > WALK_DY) ok = false; else y = ny;   // falling further than a step isn't walking
+          }
+          if (ok && Math.abs(y - this.y[m]) <= 0.3) { this.walk[n * 8 + d] = m; break; }
+        }
+        // can the body walk out over the next column's edge at this height (to drop off it)? Nothing in the way between
+        // a step and head height: a railing can sit in the gap between two columns' footprints, so look all the way
+        if (!dx || !dz) {
+          let ok = true;
+          const h = (this.crouch[n] ? CROUCH_H : STAND_H) - 0.1;
+          for (let s = 1; s <= 3 && ok; s++) ok = step(ax + dx * cell * s / 3, az + dz * cell * s / 3, yn, h) !== null;
+          if (ok) this.exit[n] |= 1 << d;
+        }
+      }
+    }
+    // only surfaces you can reach from a spawn, and get back from (no traps), count as places to go
+    const starts = world.spawns.any.map((s) => this.nodeAt(s.p));
+    this.reach = this.flood(starts);
+    const back = this.floodBack(starts, this.reach);
+    for (let n = 0; n < this.count; n++) this.reach[n] &= back[n];
     this.reachList = [];
     for (let n = 0; n < this.count; n++) if (this.reach[n]) this.reachList.push(n);
   }
@@ -151,25 +222,43 @@ export class NavGrid {   // exported for tools/map-check.browser.js
   // Neighbour links of node n: calls fn(m, cost, kind) with kind 0 walk, 1 climb, 2 drop.
   links(n, fn) {
     const nx = this.nx, c = this.cellOf[n], cx = c % nx, cz = Math.floor(c / nx), yn = this.y[n];
-    const hasWalk = (ci, y) => {
-      for (let k = this.cellStart[ci]; k < this.cellStart[ci + 1]; k++) if (Math.abs(this.y[this.cellNodes[k]] - y) <= WALK_DY) return true;
-      return false;
-    };
-    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-      if (!dx && !dz) continue;
-      const x = cx + dx, z = cz + dz;
+    for (let d = 0; d < 8; d++) {
+      const [dx, dz] = DIRS8[d], x = cx + dx, z = cz + dz;
       if (x < 0 || z < 0 || x >= nx || z >= this.nz) continue;
-      const j = z * nx + x, diag = dx && dz;
+      const j = z * nx + x, diag = dx && dz, w = this.walk[n * 8 + d];
+      if (w >= 0) {
+        // diagonal steps can't cut a corner: both orthogonal neighbours must be walkable too
+        if (!diag || (this.walk[n * 8 + DIR_OF[dx + 1][1]] >= 0 && this.walk[n * 8 + DIR_OF[1][dz + 1]] >= 0)) fn(w, (diag ? 1.414 : 1) + (this.crouch[w] ? 0.6 : 0), 0);
+      }
+      if (diag) continue;
       for (let k = this.cellStart[j]; k < this.cellStart[j + 1]; k++) {
         const m = this.cellNodes[k], dy = this.y[m] - yn;
-        if (Math.abs(dy) <= WALK_DY) {
-          // diagonal steps can't cut a corner
-          if (diag && (!hasWalk(cz * nx + x, yn) || !hasWalk(z * nx + cx, yn))) continue;
-          fn(m, (diag ? 1.414 : 1) + (this.crouch[m] ? 0.6 : 0), 0);
-        } else if (!diag && dy > 0 && dy <= CLIMB_DY && this.ceil[n] >= this.y[m] + 1.0) fn(m, 1 + 1.5 + dy, 1);
-        else if (!diag && dy < 0 && -dy <= DROP_DY) fn(m, 1 + 0.3 * -dy, 2);
+        if (m === w) continue;
+        // jumping up or dropping down only onto something with room to stand on (not a crate's corner or a fence top)
+        if (this.sup[m] < MIN_SUP) continue;
+        // up more than a step: jump and mantle, if there's room to pull up
+        if (dy > STEP_UP && dy <= CLIMB_DY && this.ceil[n] >= this.y[m] + 1.0) fn(m, 1 + 1.5 + dy, 1);
+        // down off an edge: only with nothing in that column between where we land and head height where we step off
+        // (else it's a floor over it, or a wall)
+        else if (dy < -WALK_DY && -dy <= DROP_DY && this.ceil[m] >= yn + CROUCH_H && this.exit[n] & (1 << d)) fn(m, 1 + 0.3 * -dy, 2);
       }
     }
+  }
+
+  // nodes (among `within`) from which one of `starts` can be reached: a flood over the links backwards
+  floodBack(starts, within) {
+    const N = this.count, deg = new Int32Array(N + 1);
+    for (let n = 0; n < N; n++) if (within[n]) this.links(n, (m) => { deg[m + 1]++; });
+    for (let n = 0; n < N; n++) deg[n + 1] += deg[n];
+    const from = new Int32Array(deg[N]), fill = deg.slice(0, N);
+    for (let n = 0; n < N; n++) if (within[n]) this.links(n, (m) => { from[fill[m]++] = n; });
+    const seen = new Uint8Array(N), stack = starts.filter((n) => n >= 0);
+    for (const n of stack) seen[n] = 1;
+    while (stack.length) {
+      const m = stack.pop();
+      for (let k = deg[m]; k < deg[m + 1]; k++) { const n = from[k]; if (!seen[n]) { seen[n] = 1; stack.push(n); } }
+    }
+    return seen;
   }
 
   flood(starts) {
@@ -182,31 +271,25 @@ export class NavGrid {   // exported for tools/map-check.browser.js
     return seen;
   }
 
-  // Straight-line check used to smooth a walking stretch: the body (centre + shoulders) must stay on surfaces that
-  // join up within a walking step the whole way, with standing headroom.
+  // Straight-line check used to smooth a walking stretch: the body is stepped along the line against the real boxes,
+  // the way the player controller moves: up at most a step at a time, never down more than a step either (off a ledge
+  // you couldn't step back up: a bot a little off the line would stay up there), standing headroom all the way. A bot
+  // never walks a line exactly, so walls are tested a little wider than the body, and the height is followed twice:
+  // held up by a narrower footprint and by a wider one. If those disagree (a staircase or a ledge right beside the
+  // line: a bot a few cm off it would end up on it, or not) the line isn't safe.
   lineWalkable(a, b) {
     const pa = this.center(a), pb = this.center(b);
-    const d = Math.hypot(pb.x - pa.x, pb.z - pa.z), n = Math.ceil(d / (this.cell * 0.5));
+    const d = Math.hypot(pb.x - pa.x, pb.z - pa.z), n = Math.ceil(d / 0.25);
     if (d < 1e-3) return true;
-    const px = -(pb.z - pa.z) / d * 0.36, pz = (pb.x - pa.x) / d * 0.36;
-    let y = pa.y;
-    for (let k = 1; k < n; k++) {
+    const wide = NAV_HALF + LINE_SLACK, narrow = NAV_HALF - LINE_SLACK;
+    let yN = pa.y, yW = pa.y;
+    for (let k = 1; k <= n; k++) {
       const t = k / n, x = pa.x + (pb.x - pa.x) * t, z = pa.z + (pb.z - pa.z) * t;
-      let yc = null;
-      for (const s of [0, 1, -1]) {
-        const ci = this.idx(x + px * s, z + pz * s);
-        if (ci < 0) return false;
-        let ok = null;
-        for (let q = this.cellStart[ci]; q < this.cellStart[ci + 1]; q++) {
-          const m = this.cellNodes[q];
-          if (!this.crouch[m] && Math.abs(this.y[m] - y) <= 0.55) { ok = this.y[m]; break; }
-        }
-        if (ok === null) return false;
-        if (s === 0) yc = ok;
-      }
-      y = yc;
+      const nN = this.stepTo(x, z, yN, STAND_H - 0.1, wide, narrow), nW = this.stepTo(x, z, yW, STAND_H - 0.1, wide, wide);
+      if (nN === null || nW === null || yN - nN > STEP_UP || yW - nW > STEP_UP || Math.abs(nN - nW) > 0.3) return false;
+      yN = nN; yW = nW;
     }
-    return Math.abs(y - pb.y) <= 0.55;
+    return Math.abs(yN - pb.y) <= 0.3;
   }
 
   // A* from a world position to a world position. Returns waypoints (Vector3 on the surface) with flags:
@@ -258,11 +341,25 @@ export class NavGrid {   // exported for tools/map-check.browser.js
       if (!special && next !== undefined && this.lineWalkable(anchor, next)) continue;
       const p = this.center(n);
       p.climb = how[n] === 1; p.drop = how[n] === 2; p.crouch = !!this.crouch[n];
+      if (p.drop) p.top = this.y[came[n]];   // the ledge it's a drop from
       out.push(p); anchor = n;
     }
     return out;
   }
 }
+
+// A path waypoint is reached when we're over it and on its level (within ARRIVE_DY: not on a floor right over a stair).
+// ARRIVE_R is tight because the stretch from here to the next waypoint was only checked from this waypoint: turning for
+// it early cuts the corner (past the foot of a staircase: up we'd go). A drop's is reached once we're over it and falling,
+// well below the ledge (at the very edge we're airborne for a frame): otherwise we'd turn back for it in mid-air, and
+// pushing into the ledge we just left mantles us back up onto it.
+export function reached(wp, pl) {
+  const flat = Math.hypot(wp.x - pl.pos.x, wp.z - pl.pos.z);
+  if (wp.drop && !pl.onGround && !pl.mantle && pl.pos.y < wp.top - 0.4) return flat < 0.9;
+  return flat < ARRIVE_R && Math.abs(wp.y - pl.pos.y) < ARRIVE_DY;
+}
+
+export const dropping = (pl) => !pl.onGround && !pl.mantle && pl.lastGroundY !== undefined && pl.pos.y < pl.lastGroundY - 0.3;
 
 // ------------------------------------------------------------------ one bot
 class Bot {
@@ -476,7 +573,7 @@ class Bot {
         }
       }
       // a waypoint is reached when we're over it and on its level
-      while (this.path.length && Math.hypot(this.path[0].x - pl.pos.x, this.path[0].z - pl.pos.z) < 0.7 && Math.abs(this.path[0].y - pl.pos.y) < 1.0) this.path.shift();
+      while (this.path.length && reached(this.path[0], pl)) this.path.shift();
       if (this.path.length) {
         const wp = this.path[0];
         const flat = Math.hypot(wp.x - pl.pos.x, wp.z - pl.pos.z);
@@ -497,16 +594,21 @@ class Bot {
       }
       if (this.sidearm && this.weapon !== this.primary) this.setActive(this.primary);
       if (this.mag < this.def.mag * 0.4 && this.reloadT <= 0) this.beginReload(false);
-      // stuck: try a jump/vault, then give up on this route
-      if (input.fwd) {
-        if (pl.pos.distanceTo(this.lastPos) < 0.5 * dt) this.stuckT += dt; else this.stuckT = Math.max(0, this.stuckT - dt);
-        if (this.stuckT > 0.5) {
-          input.jumpPressed = Math.random() < 0.2;
+      // stuck: no headway toward the waypoint for a while (pushing into a wall, sliding along it, or circling right
+      // over / under it on the wrong level). Standing still isn't the test: the side-steps below keep us moving a little.
+      // Try a jump/vault and side-steps, then give up on this route.
+      if (input.fwd && moveDir) {
+        const wp = this.path[0], d = Math.hypot(wp.x - pl.pos.x, wp.z - pl.pos.z) + Math.abs(wp.y - pl.pos.y);
+        if (wp !== this.progWp || d < this.progD - 0.3) { this.progWp = wp; this.progD = d; this.stuckT = 0; }
+        else this.stuckT += dt;
+        if (this.stuckT > 0.8) {
+          // jump only for a waypoint above us: a jump at a window vaults us out through it (off the map)
+          input.jumpPressed = wp.y - pl.pos.y > 0.3 && Math.random() < 0.2;
           // side-step off whatever we're snagged on
           if (!this.unstickSide || Math.random() < 0.02) this.unstickSide = Math.random() < 0.5 ? -1 : 1;
           moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), this.unstickSide * 0.9);
         }
-        if (this.stuckT > 2) { this.path = null; this.goal = this.mgr.nav.center(this.mgr.nav.random()); this.stuckT = 0; }
+        if (this.stuckT > 2.5) { this.path = null; this.goal = this.mgr.nav.center(this.mgr.nav.random()); this.stuckT = 0; this.progWp = null; }
       }
     }
     this.lastPos.copy(pl.pos);
@@ -521,7 +623,10 @@ class Bot {
     this.aimDelta = Math.abs(dy) + Math.abs(lookPitch - pl.pitch);
 
     // feed movement through the same controller players use (collision, vault, mantle)
-    if (moveDir && !t) {
+    // Dropping (falling below where we last stood): let go of the stick until we land. The next waypoint may be under
+    // the ledge we just left, and pushing into a ledge in mid-air grabs it (mantles us back up).
+    if (!t && dropping(pl)) { input.fwd = 0; input.right = 0; input.sprint = false; }
+    else if (moveDir && !t) {
       const f = pl.forward(), r = new THREE.Vector3(-f.z, 0, f.x);
       input.fwd = moveDir.dot(f); input.right = moveDir.dot(r);
       if (input.fwd < 0.7) input.sprint = false;
@@ -669,13 +774,14 @@ export class BotManager {
     this.outbox = [];              // bots' states this frame, sent together (server 'bstate')
   }
 
-  // A lane route from the map (team 1 is the mirror image of team 0), or null if the map has none.
+  // A lane route from the map (team 1 is the mirror image of team 0), or null if the map has none. A lane with a
+  // `team` (asymmetric maps) is written in world coordinates and only that team takes it.
   pickRoute(team) {
-    const lanes = this.g.mapMeta?.lanes;
+    const lanes = this.g.mapMeta?.lanes?.filter((l) => l.team === undefined || l.team === team);
     if (!lanes?.length) return null;
     let r = Math.random() * lanes.reduce((a, l) => a + l.w, 0), lane = lanes[0];
     for (const l of lanes) { r -= l.w; if (r <= 0) { lane = l; break; } }
-    const m = team === 0 ? 1 : -1;
+    const own = lane.team !== undefined, m = team === 0 || own ? 1 : -1;
     // mirrored maps flip x for the other team; rotationally symmetric maps flip x and z
     const mz = this.g.mapMeta?.symmetry === 'rotate' ? m : 1;
     // points are [x, z] or [x, z, y] (y for upstairs / raised spots)
