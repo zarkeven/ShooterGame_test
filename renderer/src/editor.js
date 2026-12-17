@@ -25,8 +25,8 @@ import { Terrain, terrainMaterial } from './terrain.js';
 import { buildSoldier } from './models.js';
 import {
   newLevel, cloneLevel, placeObject, serializeLevel, deserializeLevel, sanitizeObject,
-  defaultsFor, normRot, defaultDesign, sanitizeDesign, buildingCode, parseBuildingCode, DESIGN_LIMITS, LevelStore, ENVS, KINDS, SURFACE_NAMES, OBJ_TYPES, H_MIN, H_MAX, SIZE_MIN, SIZE_MAX, MODEL_NAMES,
-  makeBackground, backgroundTerrain, bgGrid, bgHole, cloneBg, BG_CELL, BG_H_MIN, BG_H_MAX, BG_MESH,
+  defaultsFor, normRot, defaultDesign, sanitizeDesign, buildingCode, parseBuildingCode, DESIGN_LIMITS, DESIGN_SIDES, LevelStore, ENVS, KINDS, SURFACE_NAMES, OBJ_TYPES, H_MIN, H_MAX, SIZE_MIN, SIZE_MAX, MODEL_NAMES,
+  makeBackground, backgroundTerrain, bgGrid, bgHole, BG_CELL, CELL, GROUND_Q, gridOf, BG_H_MIN, BG_H_MAX, BG_MESH,
   grassMesh, MAX_GRASS, MAX_OBJECTS, GRASS_TINT_OF_KIND, fetchModels,
 } from './level.js';
 import { IMPORT_EXT, readModelFiles, measureModel, bakeModel, sanitizeModel, modelId, registerModel, getModel, modelTris, ModelStore, MODEL_LIMITS } from './usermodels.js';
@@ -130,8 +130,36 @@ const fieldLabel = (o, key) => ({
   pillar: { w: 'Diameter' }, bush: { w: 'Size' }, sign: { h: 'Text size' }, crate: { w: 'Size' },
   sandbags: { w: 'Length' }, barrier: { w: 'Length' }, hlamp: { h: 'Hang height' },
 }[o.type]?.[key] || FIELD_LABEL[key] || key);
-const Q = (v) => Math.round(v / 0.4) * 0.4;      // the game's terrain terraces
-const CHUNK = 32;                               // terrain cells per editor mesh chunk (each way)
+const Q = (v) => Math.round(v / GROUND_Q) * GROUND_Q;   // heights the ground collides at
+const CHUNK_M = 32;                             // metres per editor terrain mesh chunk (each way; ly.chunk cells)
+const UNDO_MAX = 60;
+// Undo / redo stacks keep the terrain arrays whole only in their top entry. Pushing an entry turns the one below into
+// the span (first..last index) where it differs from the new one, which is all a stroke or a levelling changed;
+// popping one rebuilds the entry below from it. Arrays of different lengths (a new background) stay whole.
+const TERRAIN_KEYS = ['h', 'kind', 'bgh', 'bgk'];
+function spanOf(a, b) {
+  let lo = 0, hi = a.length - 1;
+  while (lo <= hi && a[lo] === b[lo]) lo++;
+  while (hi >= lo && a[hi] === b[hi]) hi--;
+  return { lo, vals: a.slice(lo, hi + 1) };
+}
+function pushUndo(stack, snap) {
+  const top = stack[stack.length - 1];
+  if (top) for (const k of TERRAIN_KEYS) {
+    const a = top[k], b = snap[k];
+    if (ArrayBuffer.isView(a) && ArrayBuffer.isView(b) && a.length === b.length) top[k] = spanOf(a, b);
+  }
+  stack.push(snap);
+  if (stack.length > UNDO_MAX) stack.shift();
+}
+function popUndo(stack) {
+  const snap = stack.pop(), top = stack[stack.length - 1];
+  if (top) for (const k of TERRAIN_KEYS) {
+    const sp = top[k];
+    if (sp && !ArrayBuffer.isView(sp)) { const full = snap[k].slice(); full.set(sp.vals, sp.lo); top[k] = full; }
+  }
+  return snap;
+}
 
 const bgOptions = (sel) => `<option value="mountains"${sel === 'mountains' ? ' selected' : ''}>Mountains</option><option value="hills"${sel === 'hills' ? ' selected' : ''}>Hills</option><option value="flat"${sel === 'flat' ? ' selected' : ''}>Flat</option><option value=""${!sel ? ' selected' : ''}>None</option>`;
 
@@ -285,8 +313,7 @@ export class Editor {
 
   // snapshot for undo (terrain arrays + object list)
   checkpoint() {
-    this.undoStack.push(this.snapshot());
-    if (this.undoStack.length > 60) this.undoStack.shift();
+    pushUndo(this.undoStack, this.snapshot());
     this.redoStack = [];
     this.dirty = true;
   }
@@ -294,12 +321,12 @@ export class Editor {
     const L = this.level;
     const gr = new Float32Array((L.grass?.length || 0) * 4);
     (L.grass || []).forEach((g, i) => { gr[i * 4] = g.x; gr[i * 4 + 1] = g.z; gr[i * 4 + 2] = g.s; gr[i * 4 + 3] = g.t; });
-    return { h: new Float32Array(L.h), kind: new Uint8Array(L.kind), bg: cloneBg(L.bg), grass: gr, objects: L.objects.map((o) => ({ ...o })),
+    return { h: new Float32Array(L.h), kind: new Uint8Array(L.kind), bg: L.bg ? { mx: L.bg.mx, mz: L.bg.mz } : null, bgh: L.bg ? new Float32Array(L.bg.h) : null, bgk: L.bg ? new Uint8Array(L.bg.kind) : null, grass: gr, objects: L.objects.map((o) => ({ ...o })),
       sel: this.sel ? L.objects.indexOf(this.sel) : -1, selection: this.selection.map((o) => L.objects.indexOf(o)) };
   }
   restore(s) {
     const L = this.level;
-    L.h.set(s.h); L.kind.set(s.kind); L.bg = cloneBg(s.bg); L.objects = s.objects.map((o) => ({ ...o }));
+    L.h.set(s.h); L.kind.set(s.kind); L.bg = s.bg ? { ...s.bg, h: new Float32Array(s.bgh), kind: new Uint8Array(s.bgk) } : null; L.objects = s.objects.map((o) => ({ ...o }));
     L.grass = [];
     for (let i = 0; i < s.grass.length; i += 4) L.grass.push({ x: s.grass[i], z: s.grass[i + 1], s: s.grass[i + 2], t: s.grass[i + 3] });
     this.fol = null;
@@ -309,8 +336,8 @@ export class Editor {
     this.rebuildTerrain(); this.rebuildAllObjects(); this.refreshProps(); this.refreshStatus();
     this.dirty = true;
   }
-  undo() { if (!this.undoStack.length) return; this.redoStack.push(this.snapshot()); this.restore(this.undoStack.pop()); this.toast('Undo'); }
-  redo() { if (!this.redoStack.length) return; this.undoStack.push(this.snapshot()); this.restore(this.redoStack.pop()); this.toast('Redo'); }
+  undo() { if (!this.undoStack.length) return; pushUndo(this.redoStack, this.snapshot()); this.restore(popUndo(this.undoStack)); this.toast('Undo'); }
+  redo() { if (!this.redoStack.length) return; pushUndo(this.undoStack, this.snapshot()); this.restore(popUndo(this.redoStack)); this.toast('Redo'); }
 
   async save() {
     this.level.name = $('ed-name').value.trim() || 'Untitled level';
@@ -363,8 +390,8 @@ export class Editor {
   // layer: {T, cell, cols, rows, opts, chunks, dirty}; brushes mark chunks dirty and flushTerrain rebuilds just those.
   rebuildTerrain() {
     const L = this.level, t0 = performance.now();
-    const T = new Terrain(-L.w / 2, -L.d / 2, L.w / 2, L.d / 2, 1);
-    T.h.set(L.h); T.kind.set(L.kind); T.quantize(0.4);
+    const T = new Terrain(-L.w / 2, -L.d / 2, L.w / 2, L.d / 2, CELL);
+    T.h.set(L.h); T.kind.set(L.kind); T.smoothGround(GROUND_Q);
     const env = ENVS[L.env] || ENVS.day;
     if (env.wallColor) T.wallColor = env.wallColor;
     this.T = T;
@@ -372,9 +399,10 @@ export class Editor {
     this.terrainGroup = new THREE.Group();
     this.layers = [];
     const layer = (T, opts) => {
-      const ly = { T, opts, cols: Math.ceil(T.nx / CHUNK), rows: Math.ceil(T.nz / CHUNK), chunks: [], dirty: new Set() };
+      const chunk = Math.round(CHUNK_M / T.cell);
+      const ly = { T, opts, chunk, cols: Math.ceil(T.nx / chunk), rows: Math.ceil(T.nz / chunk), chunks: [], dirty: new Set() };
       for (let cj = 0; cj < ly.rows; cj++) for (let ci = 0; ci < ly.cols; ci++) {
-        const m = T.buildMesh(this.chunkRegion(ci, cj), this.terrainMat, opts);
+        const m = T.buildMesh(this.chunkRegion(ly, ci, cj), this.terrainMat, opts);
         m.castShadow = m.receiveShadow = false;
         ly.chunks.push(m); this.terrainGroup.add(m);
       }
@@ -423,29 +451,31 @@ export class Editor {
     this.grassDirty = false; this.lastGrass = performance.now();
   }
 
-  chunkRegion(ci, cj) { return { i0: ci * CHUNK, j0: cj * CHUNK, i1: (ci + 1) * CHUNK, j1: (cj + 1) * CHUNK }; }
+  chunkRegion(ly, ci, cj) { const n = ly.chunk; return { i0: ci * n, j0: cj * n, i1: (ci + 1) * n, j1: (cj + 1) * n }; }
 
   // Copies brushed cells (inclusive cell range of a layer) from the level into that layer's Terrain and marks their
   // chunks for a rebuild. A cell's look depends on its neighbours (smoothed corners, cliff faces), so one cell around
   // counts too.
   touchTerrain(i0, j0, i1, j1, ly = this.play) {
-    const L = this.level, T = ly.T;
+    const L = this.level, T = ly.T, n = ly.chunk;
+    const atEdge = ly === this.play && (i0 <= 1 || j0 <= 1 || i1 >= T.nx - 2 || j1 >= T.nz - 2);
     if (ly === this.play) {
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * L.w + i; T.h[k] = Q(L.h[k]); T.kind[k] = L.kind[k]; }
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * T.nx + i; T.drawH[k] = L.h[k]; T.kind[k] = L.kind[k]; }
+      T.refreshSmooth(i0, j0, i1, j1);
       // the background cells along the seam are held below the playable ground: refresh them
-      if (this.bgLayer && (i0 <= 1 || j0 <= 1 || i1 >= L.w - 2 || j1 >= L.d - 2)) this.refreshBackground(i0, j0, i1, j1);
+      if (this.bgLayer && atEdge) this.refreshBackground(i0, j0, i1, j1);
     } else {
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * T.nx + i; T.h[k] = L.bg.h[k]; T.kind[k] = L.bg.kind[k]; }
     }
-    const a = Math.max(0, Math.floor((i0 - 1) / CHUNK)), b = Math.min(ly.cols - 1, Math.floor((i1 + 1) / CHUNK));
-    const c = Math.max(0, Math.floor((j0 - 1) / CHUNK)), d = Math.min(ly.rows - 1, Math.floor((j1 + 1) / CHUNK));
+    const a = Math.max(0, Math.floor((i0 - 1) / n)), b = Math.min(ly.cols - 1, Math.floor((i1 + 1) / n));
+    const c = Math.max(0, Math.floor((j0 - 1) / n)), d = Math.min(ly.rows - 1, Math.floor((j1 + 1) / n));
     for (let cj = c; cj <= d; cj++) for (let ci = a; ci <= b; ci++) ly.dirty.add(cj * ly.cols + ci);
     // the ground there changed (one cell around too: the drawn surface averages corners with neighbours)
     const lv = this.live ||= { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity };
     lv.x0 = Math.min(lv.x0, T.x0 + (i0 - 1) * T.cell); lv.x1 = Math.max(lv.x1, T.x0 + (i1 + 2) * T.cell);
     lv.z0 = Math.min(lv.z0, T.z0 + (j0 - 1) * T.cell); lv.z1 = Math.max(lv.z1, T.z0 + (j1 + 2) * T.cell);
     // brushing the playable edge re-derives the background seam just outside it
-    if (ly === this.play && this.bgLayer && (i0 <= 1 || j0 <= 1 || i1 >= L.w - 2 || j1 >= L.d - 2)) {
+    if (this.bgLayer && atEdge) {
       lv.x0 -= 2 * BG_CELL; lv.z0 -= 2 * BG_CELL; lv.x1 += 2 * BG_CELL; lv.z1 += 2 * BG_CELL;
     }
   }
@@ -453,15 +483,15 @@ export class Editor {
   // re-derives the background Terrain (seam cells follow the playable edge) and marks the seam chunks dirty: all of
   // them, or with a playable cell range (a brush stroke at the edge) only those next to it
   refreshBackground(pi0, pj0, pi1, pj1) {
-    const B = backgroundTerrain(this.level), ly = this.bgLayer, G = this.bgG;
+    const B = backgroundTerrain(this.level), ly = this.bgLayer, G = this.bgG, n = ly.chunk, f = CELL / BG_CELL;
     ly.T.h.set(B.h); ly.T.kind.set(B.kind);
     let i0 = Math.floor(this.level.bg.mx / BG_CELL) - 1, i1 = G.nx - i0, j0 = Math.floor(this.level.bg.mz / BG_CELL) - 1, j1 = G.nz - j0;
     if (pi0 !== undefined) {
       const oi = (this.level.bg.mx) / BG_CELL, oj = (this.level.bg.mz) / BG_CELL;
-      i0 = Math.max(i0, Math.floor((pi0 - 2) / BG_CELL + oi)); i1 = Math.min(i1, Math.ceil((pi1 + 3) / BG_CELL + oi));
-      j0 = Math.max(j0, Math.floor((pj0 - 2) / BG_CELL + oj)); j1 = Math.min(j1, Math.ceil((pj1 + 3) / BG_CELL + oj));
+      i0 = Math.max(i0, Math.floor((pi0 - 2) * f + oi)); i1 = Math.min(i1, Math.ceil((pi1 + 3) * f + oi));
+      j0 = Math.max(j0, Math.floor((pj0 - 2) * f + oj)); j1 = Math.min(j1, Math.ceil((pj1 + 3) * f + oj));
     }
-    for (let cj = Math.floor(j0 / CHUNK); cj <= Math.floor(j1 / CHUNK); cj++) for (let ci = Math.floor(i0 / CHUNK); ci <= Math.floor(i1 / CHUNK); ci++) {
+    for (let cj = Math.floor(j0 / n); cj <= Math.floor(j1 / n); cj++) for (let ci = Math.floor(i0 / n); ci <= Math.floor(i1 / n); ci++) {
       if (ci >= 0 && cj >= 0 && ci < ly.cols && cj < ly.rows) ly.dirty.add(cj * ly.cols + ci);
     }
   }
@@ -474,7 +504,7 @@ export class Editor {
     for (const ly of this.layers) {
       for (const idx of ly.dirty) {
         const m = ly.chunks[idx], ci = idx % ly.cols, cj = (idx - ci) / ly.cols;
-        const fresh = ly.T.buildMesh(this.chunkRegion(ci, cj), this.terrainMat, ly.opts);
+        const fresh = ly.T.buildMesh(this.chunkRegion(ly, ci, cj), this.terrainMat, ly.opts);
         m.geometry.dispose(); m.geometry = fresh.geometry;
       }
       ly.dirty.clear();
@@ -1139,11 +1169,11 @@ export class Editor {
     for (const o of list) {
       if (a === 'level') {
         // flatten the terrain under the object's footprint (+1 m) to its bottom, so buildings sit flush on slopes
-        const L = this.level, b = this.objBox(o);
-        const i0 = Math.max(0, Math.floor(b.min.x + L.w / 2 - 1)), i1 = Math.min(L.w - 1, Math.floor(b.max.x + L.w / 2 + 1));
-        const j0 = Math.max(0, Math.floor(b.min.z + L.d / 2 - 1)), j1 = Math.min(L.d - 1, Math.floor(b.max.z + L.d / 2 + 1));
+        const L = this.level, b = this.objBox(o), { nx, nz } = gridOf(L);
+        const i0 = Math.max(0, Math.floor((b.min.x + L.w / 2 - 1) / CELL)), i1 = Math.min(nx - 1, Math.floor((b.max.x + L.w / 2 + 1) / CELL));
+        const j0 = Math.max(0, Math.floor((b.min.z + L.d / 2 - 1) / CELL)), j1 = Math.min(nz - 1, Math.floor((b.max.z + L.d / 2 + 1) / CELL));
         const y = clamp(Q(o.y), H_MIN, H_MAX);
-        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) L.h[j * L.w + i] = y;
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) L.h[j * nx + i] = y;
         if (i1 >= i0 && j1 >= j0) this.touchTerrain(i0, j0, i1, j1);
         o.y = y;
         continue;
@@ -1223,59 +1253,241 @@ export class Editor {
 
   // ------------------------------------------------------------------ building designer
   // Docked at the bottom so the building stays in view; every change rebuilds it live. One undo step for the whole
-  // session (Cancel puts it back as it was). Works on o.design (see level.js sanitizeDesign); the elevation shows one
-  // side and floor at a time, as seen from outside: drag an opening to move it, double-click the wall to add a window.
+  // session (Cancel puts it back as it was). Works on o.design (see level.js sanitizeDesign). Front / Back / Left /
+  // Right show one side and floor at a time as seen from outside: drag an opening to move it, double-click the wall to
+  // add a window. Plan shows the floor from above, front at the bottom: drag across the floor to draw an interior wall,
+  // drag a wall to slide it or its round ends to stretch it, double-click a wall for a doorway. The selected interior
+  // wall's openings are edited in the elevation under the plan, like a side's.
   dialogDesign(o) {
     this.checkpoint();
     const before = JSON.parse(JSON.stringify({ ...o, _view: undefined }));
     if (!o.design) { o.design = defaultDesign(o); this.refreshProps(); }
-    const st = this.designer = { o, side: 'f', floor: 0, sel: -1 };
+    const st = this.designer = { o, side: 'f', floor: 0, sel: -1, wall: -1, draft: null };
     const SIDE_NAMES = { f: 'Front', b: 'Back', l: 'Left', r: 'Right' };
     const d = this.openDialog('<div id="bd"></div>');
     d.classList.add('dock');
-    const lenOf = () => (st.side === 'f' || st.side === 'b' ? o.w : o.d);
-    const floorsOf = () => o.design.s[st.side];
-    const listOf = (f = st.floor) => { const fl = floorsOf(); return fl[Math.min(f, fl.length - 1)]; };
+    const num = (v, a, b) => Math.max(a, Math.min(b, v));
+    const plan = () => st.side === 'plan';
+    // interior walls of a floor (floors past the end repeat the last one); ownIw gives this floor its own copy first
+    const iwFloors = () => o.design.iw || [[]];
+    const iwOf = (f = st.floor) => { const fl = iwFloors(); return fl[Math.min(f, fl.length - 1)]; };
+    const ownIw = () => {
+      if (!o.design.iw) o.design.iw = [[]];
+      const fl = o.design.iw;
+      while (fl.length <= st.floor) fl.push(JSON.parse(JSON.stringify(fl[fl.length - 1])));
+      return fl[st.floor];
+    };
+    const wallOf = () => (plan() && st.wall >= 0 ? iwOf()[st.wall] || null : null);
+    const wallLen = (q) => Math.abs(q.x2 - q.x1) * o.w + Math.abs(q.z2 - q.z1) * o.d;     // metres
+    const lenOf = () => (plan() ? (wallOf() ? wallLen(wallOf()) : 1) : st.side === 'f' || st.side === 'b' ? o.w : o.d);
+    const floorsOf = () => (plan() ? iwFloors() : o.design.s[st.side]);
+    const listOf = (f = st.floor) => { if (plan()) return wallOf()?.ops || []; const fl = floorsOf(); return fl[Math.min(f, fl.length - 1)]; };
+    const maxOps = () => (plan() ? DESIGN_LIMITS.iwOps : DESIGN_LIMITS.ops);
     // editing a floor that repeats a lower one gives it (and the floors between) their own copy first
-    const own = () => { const fl = floorsOf(); while (fl.length <= st.floor) fl.push(JSON.parse(JSON.stringify(fl[fl.length - 1]))); return fl[st.floor]; };
+    const own = () => {
+      if (plan()) return ownIw()[st.wall].ops;
+      const fl = floorsOf(); while (fl.length <= st.floor) fl.push(JSON.parse(JSON.stringify(fl[fl.length - 1]))); return fl[st.floor];
+    };
+    // a second press on the same thing soon after the first (the designer redraws itself on a press, so the browser's
+    // own dblclick, which needs both clicks on one element, never fires)
+    let lastTap = null;
+    const tappedTwice = (key) => {
+      const now = performance.now(), twice = lastTap && lastTap.key === key && now - lastTap.t < 450;
+      lastTap = twice ? null : { key, t: now };
+      return twice;
+    };
     const apply = (redraw = true) => {
       Object.assign(o, sanitizeObject(o, this.level));
       this.rebuildObject(o);
       if (redraw) render();
     };
-    const num = (v, a, b) => Math.max(a, Math.min(b, v));
+
+    // ---- plan view: from above with the front at the bottom, as you see it facing the front (so the building's left
+    // is on the right). Positions are fractions of the outside size: x from the building's left, z from its front.
+    const T_OUT = 0.3, IW_HALF = 0.075, SNAP = 0.25, BODY = 0.3;
+    const planScale = () => Math.min(480 / o.w, 260 / o.d);
+    const toSvg = (fx, fz, sc) => [(1 - fx) * o.w * sc, (1 - fz) * o.d * sc];
+    const snap = (f, size, pad) => num(Math.round(f * size / SNAP) * SNAP, pad, size - pad) / size;
+    // an interior wall runs along x (across) or along z; p = 0 is at its left as you look at it from the front (walls
+    // across) or from the building's right (walls along), which is how the elevation shows it
+    const across = (q) => q.z1 === q.z2;
+    const normWall = (q) => {
+      const ax = Math.abs(q.x2 - q.x1) * o.w >= Math.abs(q.z2 - q.z1) * o.d;
+      if (ax) q.z2 = q.z1; else q.x2 = q.x1;
+      if (ax ? q.x1 < q.x2 : q.z1 < q.z2) {
+        [q.x1, q.x2, q.z1, q.z2] = [q.x2, q.x1, q.z2, q.z1];
+        for (const p of q.ops) p.p = Math.round((1 - p.p) * 1000) / 1000;
+      }
+      return q;
+    };
+    // where the stairs keep interior walls out (map_kit.js house records it), as fractions; cached per shape
+    let stairsKey = '', stairsArea = [];
+    const stairs = () => {
+      const key = [o.w, o.d, o.floors, o.roof, o.doors, o.design.fh].join('|');
+      if (key === stairsKey) return stairsArea;
+      const g = new THREE.Group(), w = sinkWorld(g);
+      try { placeObject(w, { ...o, x: 0, y: 0, z: 0, rot: 0 }, { editor: true }); } catch { /* shown without stairs */ }
+      const rec = w.buildings.find((b) => b.keepOut);
+      disposeGroup(g);
+      stairsKey = key;
+      return (stairsArea = (rec?.keepOut || []).map(([x0, z0, x1, z1]) => [x0 / o.w + 0.5, z0 / o.d + 0.5, x1 / o.w + 0.5, z1 / o.d + 0.5]));
+    };
+    // Which parts of floor f can be reached on foot (a 0.25 m grid): from the outside doors on the ground floor, from
+    // the stairs above it. Interior walls block a body's width round them except at doorways wide enough to pass;
+    // the stairs area always counts as open (the kit cuts walls there).
+    const reach = (f) => {
+      const G = 0.25, nx = Math.max(1, Math.round(o.w / G)), nz = Math.max(1, Math.round(o.d / G)), n = nx * nz;
+      const open = new Uint8Array(n), seen = new Uint8Array(n), area = stairs();
+      const inStairs = (mx, mz) => area.some(([a, b, c, e]) => mx >= a * o.w && mx <= c * o.w && mz >= b * o.d && mz <= e * o.d);
+      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+        const mx = (i + 0.5) * G, mz = (j + 0.5) * G;
+        if (mx > T_OUT && mx < o.w - T_OUT && mz > T_OUT && mz < o.d - T_OUT) open[j * nx + i] = 1;
+      }
+      for (const q of iwOf(f)) {
+        const ax = across(q), c = ax ? q.z1 * o.d : q.x1 * o.w, s1 = ax ? q.x1 * o.w : q.z1 * o.d, s2 = ax ? q.x2 * o.w : q.z2 * o.d;
+        const lo = Math.min(s1, s2), hi = Math.max(s1, s2);
+        const gaps = q.ops.filter((p) => p.b < 0.05 && p.t >= 1.8).map((p) => { const m = s1 + (s2 - s1) * p.p; return [m - p.w / 2 + BODY, m + p.w / 2 - BODY]; });
+        for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+          const mx = (i + 0.5) * G, mz = (j + 0.5) * G, s = ax ? mx : mz, perp = ax ? mz : mx;
+          if (Math.abs(perp - c) >= IW_HALF + BODY || s < lo - BODY || s > hi + BODY || inStairs(mx, mz)) continue;
+          if (gaps.some(([g0, g1]) => s >= g0 && s <= g1)) continue;
+          open[j * nx + i] = 0;
+        }
+      }
+      const queue = [];
+      const start = (mx, mz) => { const i = Math.floor(mx / G), j = Math.floor(mz / G), k = j * nx + i; if (i >= 0 && j >= 0 && i < nx && j < nz && open[k] && !seen[k]) { seen[k] = 1; queue.push(k); } };
+      if (f === 0) {
+        // the outside doors: cells just inside each one (see the side conventions in level.js / map_kit.js house)
+        const at = { f: (p) => [(1 - p) * o.w, T_OUT + 0.1, 'x'], b: (p) => [p * o.w, o.d - T_OUT - 0.1, 'x'], l: (p) => [T_OUT + 0.1, p * o.d, 'z'], r: (p) => [o.w - T_OUT - 0.1, (1 - p) * o.d, 'z'] };
+        for (const ch of DESIGN_SIDES) for (const p of o.design.s[ch][0]) {
+          if (p.b >= 0.05) continue;
+          const [mx, mz, axis] = at[ch](p.p);
+          for (let u = -p.w / 2 + BODY; u <= p.w / 2 - BODY + 1e-6; u += G / 2) start(axis === 'x' ? mx + u : mx, axis === 'z' ? mz + u : mz);
+        }
+      } else {
+        for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) if (inStairs((i + 0.5) * G, (j + 0.5) * G)) start((i + 0.5) * G, (j + 0.5) * G);
+      }
+      while (queue.length) {
+        const k = queue.pop(), i = k % nx, j = (k - i) / nx;
+        for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const ii = i + a, jj = j + b, kk = jj * nx + ii;
+          if (ii >= 0 && jj >= 0 && ii < nx && jj < nz && open[kk] && !seen[kk]) { seen[kk] = 1; queue.push(kk); }
+        }
+      }
+      let lost = 0, stairsSeen = false;
+      for (let k = 0; k < n; k++) {
+        if (open[k] && !seen[k]) lost++;
+        if (seen[k] && inStairs((k % nx + 0.5) * G, (Math.floor(k / nx) + 0.5) * G)) stairsSeen = true;
+      }
+      return { nx, nz, G, open, seen, lost: lost * G * G, started: seen.some((v) => v), stairsSeen };
+    };
+    // the plan's contents (the <svg> itself stays put while dragging, so its pointer capture holds)
+    const planInner = (R) => {
+      const sc = planScale(), W = o.w * sc, H = o.d * sc, t = T_OUT * sc;
+      let h = `<rect class="outer" x="0" y="0" width="${W}" height="${H}"/><rect class="floor" x="${t}" y="${t}" width="${W - 2 * t}" height="${H - 2 * t}"/>`;
+      // floor area nobody can get to (runs of grid cells along each row)
+      if (R) for (let j = 0; j < R.nz; j++) {
+        for (let i = 0; i < R.nx; i++) {
+          const k = j * R.nx + i;
+          if (!R.open[k] || R.seen[k]) continue;
+          let e = i; while (e + 1 < R.nx && R.open[k + e + 1 - i] && !R.seen[k + e + 1 - i]) e++;
+          const [x0, y0] = toSvg((e + 1) * R.G / o.w, (j + 1) * R.G / o.d, sc);
+          h += `<rect class="lost" x="${x0}" y="${y0}" width="${(e + 1 - i) * R.G * sc}" height="${R.G * sc}"/>`;
+          i = e;
+        }
+      }
+      for (const [a, b, c, e] of stairs()) {
+        const [x0, y0] = toSvg(Math.min(1, c), Math.min(1, e), sc), [x1, y1] = toSvg(Math.max(0, a), Math.max(0, b), sc);
+        h += `<rect class="stairs" x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}"/><text class="lbl" x="${(x0 + x1) / 2}" y="${(y0 + y1) / 2 + 4}">stairs</text>`;
+      }
+      // this floor's outside doors and windows, on the outline
+      for (const ch of DESIGN_SIDES) {
+        const fl = o.design.s[ch];
+        for (const p of fl[Math.min(st.floor, fl.length - 1)]) {
+          const cls = p.b < 0.05 ? 'door' : 'win', w = p.w * sc;
+          if (ch === 'f') h += `<rect class="${cls}" x="${p.p * W - w / 2}" y="${H - t}" width="${w}" height="${t}"/>`;
+          if (ch === 'b') h += `<rect class="${cls}" x="${(1 - p.p) * W - w / 2}" y="0" width="${w}" height="${t}"/>`;
+          if (ch === 'l') h += `<rect class="${cls}" x="${W - t}" y="${(1 - p.p) * H - w / 2}" width="${t}" height="${w}"/>`;
+          if (ch === 'r') h += `<rect class="${cls}" x="0" y="${p.p * H - w / 2}" width="${t}" height="${w}"/>`;
+        }
+      }
+      // interior walls (a wide invisible strip over each makes thin ones easy to grab), their openings, and the ends of
+      // the selected one
+      const th = Math.max(4, 2 * IW_HALF * sc);
+      const wallRect = (q, cls, extra = '', grow = 0) => {
+        const [xa, ya] = toSvg(q.x1, q.z1, sc), [xb, yb] = toSvg(q.x2, q.z2, sc), tt = th + grow;
+        return across(q) ? `<rect class="${cls}" ${extra} x="${Math.min(xa, xb)}" y="${ya - tt / 2}" width="${Math.abs(xb - xa)}" height="${tt}"/>`
+          : `<rect class="${cls}" ${extra} x="${xa - tt / 2}" y="${Math.min(ya, yb)}" width="${tt}" height="${Math.abs(yb - ya)}"/>`;
+      };
+      iwOf().forEach((q, i) => {
+        h += wallRect(q, `iw${i === st.wall ? ' sel' : ''}`);
+        const [xa, ya] = toSvg(q.x1, q.z1, sc), [xb, yb] = toSvg(q.x2, q.z2, sc);
+        for (const p of q.ops) {
+          const cx = xa + (xb - xa) * p.p, cy = ya + (yb - ya) * p.p, w = p.w * sc, cls = p.b < 0.05 ? 'door' : 'win';
+          h += across(q) ? `<rect class="${cls} op" x="${cx - w / 2}" y="${cy - th / 2}" width="${w}" height="${th}"/>` : `<rect class="${cls} op" x="${cx - th / 2}" y="${cy - w / 2}" width="${th}" height="${w}"/>`;
+        }
+        h += wallRect(q, 'hit', `data-iw="${i}"`, 10);
+      });
+      const q = wallOf();
+      if (q) for (const e of [1, 2]) { const [x, y] = toSvg(q['x' + e], q['z' + e], sc); h += `<circle class="end" data-end="${e}" cx="${x}" cy="${y}" r="6"/>`; }
+      if (st.draft) h += wallRect(st.draft, 'draft');
+      return h;
+    };
+
     const render = () => {
-      const D = o.design, len = lenOf(), fh = D.fh, list = listOf(), fl = floorsOf();
+      const D = o.design, fh = D.fh;
       st.floor = Math.min(st.floor, o.floors - 1);
+      if (plan() && st.wall >= iwOf().length) st.wall = -1;
+      const fl = floorsOf(), list = listOf(), len = lenOf(), q = list[st.sel];
       const inherited = st.floor >= fl.length ? Math.min(st.floor, fl.length - 1) : -1;
-      const W = 480, sc = W / len, H = Math.max(60, Math.min(200, fh * sc));
-      const scY = H / fh;
-      const q = list[st.sel];
-      const rects = list.map((p, i) => {
-        const x = (p.p * len - p.w / 2) * sc, y = H - p.t * scY, w = p.w * sc, h = (p.t - p.b) * scY;
-        return `<rect data-op="${i}" x="${x}" y="${y}" width="${w}" height="${h}" class="${p.b < 0.05 ? 'door' : 'win'}${i === st.sel ? ' sel' : ''}"/>`;
-      }).join('');
       const floorOpts = Array.from({ length: o.floors }, (_, f) => `<option value="${f}"${f === st.floor ? ' selected' : ''}>${f ? 'Floor ' + (f + 1) : 'Ground floor'}</option>`).join('');
-      const wins = list.filter((p) => p.b >= 0.05).length;
+      const tabs = [...Object.entries(SIDE_NAMES), ['plan', 'Plan']].map(([k, n]) => `<button data-side="${k}" class="${k === st.side ? 'active' : ''}"${k === 'plan' ? ' title="Interior walls and doorways, floor by floor, seen from above"' : ''}>${n}</button>`).join('');
+      const repeats = inherited >= 0 ? ` This floor repeats ${inherited ? 'floor ' + (inherited + 1) : 'the ground floor'}: changing it gives it its own layout.` : '';
+      // the elevation: a side, or in the plan the selected interior wall
+      const wq = wallOf(), showElev = !plan() || wq;
+      let elev = '';
+      if (showElev) {
+        const W = 480, sc = W / len, H = Math.max(60, Math.min(200, fh * sc)), scY = H / fh;
+        const rects = list.map((p, i) => {
+          const x = (p.p * len - p.w / 2) * sc, y = H - p.t * scY, w = p.w * sc, h = (p.t - p.b) * scY;
+          return `<rect data-op="${i}" x="${x}" y="${y}" width="${w}" height="${h}" class="${p.b < 0.05 ? 'door' : 'win'}${i === st.sel ? ' sel' : ''}"/>`;
+        }).join('');
+        const wins = list.filter((p) => p.b >= 0.05).length;
+        const doorOff = !plan() && st.floor;
+        elev = `<svg id="bd-wall" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect class="wall" x="0" y="0" width="${W}" height="${H}"/>${rects}</svg>
+          <div class="ed-row">
+            <label class="ed-num">Windows<input type="number" id="bd-count" min="0" max="${maxOps()}" step="1" value="${wins}" title="Sets this many windows, evenly spaced (doors stay)"></label>
+            <button id="bd-addwin">Add window</button><button id="bd-adddoor"${doorOff ? ' disabled title="Doors are on the ground floor"' : ''}>${plan() ? 'Add doorway' : 'Add door'}</button><button id="bd-even" title="Spreads the windows evenly along the wall (doors stay)">Space evenly</button>
+          </div>
+          ${q ? `<div class="ed-row bd-op">
+            <label class="ed-num">From left (m)<input type="number" data-f="x" step="0.1" value="${r2(q.p * len)}"></label>
+            <label class="ed-num">Width<input type="number" data-f="w" step="0.1" value="${q.w}"></label>
+            <label class="ed-num">Bottom<input type="number" data-f="b" step="0.1" value="${q.b}"></label>
+            <label class="ed-num">Top<input type="number" data-f="t" step="0.1" value="${q.t}"></label>
+            <button id="bd-del" class="danger">Delete</button></div>` : `<div class="ed-note">Click a ${plan() ? 'doorway' : 'door'} or window to set its exact place and size.</div>`}`;
+      }
+      let top = '';
+      if (plan()) {
+        const R = reach(st.floor), sc = planScale();
+        const notes = [];
+        if (R.lost > 0.5 && (R.started || st.floor > 0)) notes.push(`<span class="warn">Red: ${Math.round(R.lost)} m² of this floor can't be reached${st.floor ? ' from the stairs' : ' from the outside doors'}.</span>`);
+        if (st.floor === 0 && o.floors > 1 && R.started && !R.stairsSeen) notes.push(`<span class="warn">The stairs can't be reached from the outside doors.</span>`);
+        if (iwOf().some((w) => w.ops.some((p) => p.b < 0.05 && p.w < 1.4))) notes.push('<span class="warn">Doorways narrower than 1.4 m may stop bots.</span>');
+        top = `<div class="ed-note">Floor plan from above, front at the bottom (as you face the front, so the building's left side is on the right). Drag across the floor to draw a wall (${SNAP} m grid), drag a wall to slide it or its round ends to stretch it, double-click a wall for a doorway. Walls stop at the shaded stairs.${repeats}</div>
+          <svg id="bd-plan" width="${o.w * sc}" height="${o.d * sc}" viewBox="0 0 ${o.w * sc} ${o.d * sc}">${planInner(R)}</svg>
+          ${notes.length ? `<div class="ed-note">${notes.join(' ')}</div>` : ''}
+          <div class="ed-row">${wq ? '<button id="bd-delwall" class="danger">Delete wall</button>' : ''}<button id="bd-clearfl" title="Removes every interior wall on this floor"${iwOf().length ? '' : ' disabled'}>Clear floor</button><button id="bd-up" title="Every floor above this one gets this floor's walls">Same on all floors above</button></div>
+          ${wq ? `<div class="ed-note">This wall, ${r2(len)} m long, seen from ${across(wq) ? 'the front' : "the building's right"}: drag a doorway or window to move it.</div>` : ''}`;
+      } else {
+        top = `<div class="ed-note">${SIDE_NAMES[st.side]} side, ${r2(len)} m long, seen from outside. Drag a door or window to move it; double-click the wall to add a window.${repeats}</div>`;
+      }
       $('bd').innerHTML = `<h3>Building designer</h3>
-        <div class="ed-row bd-sides">${Object.entries(SIDE_NAMES).map(([k, n]) => `<button data-side="${k}" class="${k === st.side ? 'active' : ''}">${n}</button>`).join('')}
-          <select id="bd-floor">${floorOpts}</select></div>
-        <div class="ed-note">${SIDE_NAMES[st.side]} side, ${r2(len)} m long, seen from outside. Drag a door or window to move it; double-click the wall to add a window.${inherited >= 0 ? ` This floor repeats ${inherited ? 'floor ' + (inherited + 1) : 'the ground floor'}: changing it gives it its own layout.` : ''}</div>
-        <svg id="bd-wall" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect class="wall" x="0" y="0" width="${W}" height="${H}"/>${rects}</svg>
-        <div class="ed-row">
-          <label class="ed-num">Windows<input type="number" id="bd-count" min="0" max="${DESIGN_LIMITS.ops}" step="1" value="${wins}" title="Sets this many windows, evenly spaced (doors stay)"></label>
-          <button id="bd-addwin">Add window</button><button id="bd-adddoor"${st.floor ? ' disabled title="Doors are on the ground floor"' : ''}>Add door</button><button id="bd-even" title="Spreads this floor's windows evenly along the side (doors stay)">Space evenly</button>
-        </div>
-        ${q ? `<div class="ed-row bd-op">
-          <label class="ed-num">From left (m)<input type="number" data-f="x" step="0.1" value="${r2(q.p * len)}"></label>
-          <label class="ed-num">Width<input type="number" data-f="w" step="0.1" value="${q.w}"></label>
-          <label class="ed-num">Bottom<input type="number" data-f="b" step="0.1" value="${q.b}"></label>
-          <label class="ed-num">Top<input type="number" data-f="t" step="0.1" value="${q.t}"></label>
-          <button id="bd-del" class="danger">Delete</button></div>` : '<div class="ed-note">Click a door or window to set its exact place and size.</div>'}
-        <div class="ed-row">
+        <div class="ed-row bd-sides">${tabs}<select id="bd-floor">${floorOpts}</select></div>
+        ${top}${elev}
+        ${plan() ? '' : `<div class="ed-row">
           <button id="bd-up" title="Every floor above this one gets this floor's layout">Same on all floors above</button>
           <button id="bd-all" title="Every side gets this side's layout (positions scale with each side's length)">Copy to all sides</button>
-        </div>
+        </div>`}
         <div class="ed-row">
           <label class="ed-num">Floor height (m)<input type="number" id="bd-fh" min="${DESIGN_LIMITS.fh[0]}" max="${DESIGN_LIMITS.fh[1]}" step="0.1" value="${fh}"></label>
           <label class="ed-num">Width<input type="number" id="bd-w" min="6" max="48" step="0.5" value="${o.w}"></label>
@@ -1284,7 +1496,7 @@ export class Editor {
         </div>
         <label class="ed-sel">Building code <span class="ed-row"><input type="text" id="bd-code" readonly value="${buildingCode(o)}"><button id="bd-copy" style="flex:0 0 auto">Copy</button></span></label>
         <label class="ed-sel">Paste a code <span class="ed-row"><input type="text" id="bd-paste" placeholder="CWB1.…" spellcheck="false"><button id="bd-apply" style="flex:0 0 auto">Apply</button></span></label>
-        <div class="ed-row"><button id="bd-done" class="primary">Done</button><button id="bd-reset" title="Back to the standard doors and windows">Classic layout</button><button id="bd-cancel">Cancel</button></div>`;
+        <div class="ed-row"><button id="bd-done" class="primary">Done</button><button id="bd-reset" title="Back to the standard doors and windows, no interior walls">Classic layout</button><button id="bd-cancel">Cancel</button></div>`;
       wire();
     };
     // spreads the windows evenly over the wall that is left between the doors (and clear of the corners)
@@ -1303,16 +1515,94 @@ export class Editor {
         p.p = Math.round((i + 1) / (wins.length + 1) * 1000) / 1000;      // no free wall at all: plain spacing
       });
     };
-    const wire = () => {
+    const wirePlan = () => {
+      const svg = $('bd-plan'), sc = planScale();
+      const local = (e) => { const r = svg.getBoundingClientRect(); return [1 - (e.clientX - r.left) / (o.w * sc), 1 - (e.clientY - r.top) / (o.d * sc)]; };
+      const redraw = () => { svg.innerHTML = planInner(null); };
+      svg.onpointerdown = (e) => {
+        const t = e.target.dataset || {}, [fx0, fz0] = local(e);
+        svg.setPointerCapture(e.pointerId);
+        let moved = false;
+        if (t.end !== undefined && wallOf()) {
+          // stretch the selected wall from one end
+          const q = ownIw()[st.wall], key = t.end, ax = across(q);
+          svg.onpointermove = (m) => {
+            moved = true;
+            const [fx, fz] = local(m);
+            if (ax) q['x' + key] = snap(fx, o.w, T_OUT); else q['z' + key] = snap(fz, o.d, T_OUT);
+            redraw();
+          };
+          svg.onpointerup = () => {
+            svg.onpointermove = svg.onpointerup = null;
+            if (!moved) return;
+            if (wallLen(q) < 0.5) { ownIw().splice(st.wall, 1); st.wall = -1; st.sel = -1; this.toast('Wall removed (too short)'); } else normWall(q);
+            apply();
+          };
+          return;
+        }
+        if (t.iw !== undefined) {
+          if (tappedTwice('iw' + t.iw + '|' + st.floor)) { svg.releasePointerCapture(e.pointerId); addDoorway(+t.iw, e); return; }
+          // select a wall; dragging slides it sideways
+          if (st.wall !== +t.iw) st.sel = -1;
+          st.wall = +t.iw;
+          const q0 = iwOf()[st.wall], c0 = across(q0) ? q0.z1 : q0.x1;
+          svg.onpointermove = (m) => {
+            const [fx, fz] = local(m);
+            if (!moved && Math.hypot((fx - fx0) * o.w, (fz - fz0) * o.d) * sc < 4) return;
+            moved = true;
+            const q = ownIw()[st.wall];       // (a floor that repeats a lower one gets its own walls first)
+            if (across(q)) q.z1 = q.z2 = snap(c0 + fz - fz0, o.d, T_OUT + IW_HALF);
+            else q.x1 = q.x2 = snap(c0 + fx - fx0, o.w, T_OUT + IW_HALF);
+            redraw();
+          };
+          svg.onpointerup = () => { svg.onpointermove = svg.onpointerup = null; if (moved) apply(); else render(); };
+          return;
+        }
+        // draw a new wall from here
+        st.wall = -1; st.sel = -1;
+        svg.onpointermove = (m) => {
+          const [fx, fz] = local(m), dx = Math.abs(fx - fx0) * o.w, dz = Math.abs(fz - fz0) * o.d;
+          st.draft = Math.max(dx, dz) < 0.3 ? null
+            : dx >= dz ? { x1: snap(fx0, o.w, T_OUT), z1: snap(fz0, o.d, T_OUT + IW_HALF), x2: snap(fx, o.w, T_OUT), z2: snap(fz0, o.d, T_OUT + IW_HALF), ops: [] }
+              : { x1: snap(fx0, o.w, T_OUT + IW_HALF), z1: snap(fz0, o.d, T_OUT), x2: snap(fx0, o.w, T_OUT + IW_HALF), z2: snap(fz, o.d, T_OUT), ops: [] };
+          redraw();
+        };
+        svg.onpointerup = () => {
+          svg.onpointermove = svg.onpointerup = null;
+          const q = st.draft; st.draft = null;
+          if (q && wallLen(q) >= 0.5) {
+            const list = ownIw();
+            if (list.length >= DESIGN_LIMITS.iw) { this.toast(`A floor can have ${DESIGN_LIMITS.iw} interior walls`, true); render(); return; }
+            list.push(normWall(q)); st.wall = list.length - 1;
+            apply();
+          } else render();
+        };
+      };
+      const addDoorway = (i, e) => {
+        st.wall = i;
+        const q = ownIw()[st.wall], len = wallLen(q), [fx, fz] = local(e);
+        if (q.ops.length >= DESIGN_LIMITS.iwOps) { this.toast(`A wall can have ${DESIGN_LIMITS.iwOps} openings`, true); render(); return; }
+        const w = Math.min(1.4, len - 0.2);
+        if (w < 0.6) { this.toast('That wall is too short for a doorway', true); render(); return; }
+        const p = across(q) ? (fx - q.x1) / (q.x2 - q.x1) : (fz - q.z1) / (q.z2 - q.z1);
+        q.ops.push({ p: num(p, (w / 2 + 0.05) / len, 1 - (w / 2 + 0.05) / len), w, b: 0, t: Math.min(2.2, o.design.fh - 0.2) });
+        st.sel = q.ops.length - 1; apply();
+      };
+      $('bd-delwall') && ($('bd-delwall').onclick = () => { ownIw().splice(st.wall, 1); st.wall = -1; st.sel = -1; apply(); });
+      $('bd-clearfl').onclick = () => { ownIw().length = 0; st.wall = -1; st.sel = -1; apply(); };
+    };
+    const wireElev = () => {
       const len = lenOf(), fh = o.design.fh;
-      $('bd').querySelectorAll('[data-side]').forEach((b) => { b.onclick = () => { st.side = b.dataset.side; st.sel = -1; render(); }; });
-      $('bd-floor').onchange = () => { st.floor = +$('bd-floor').value; st.sel = -1; render(); };
       const svg = $('bd-wall'), R = () => svg.getBoundingClientRect();
       const W = svg.width.baseVal.value, H = svg.height.baseVal.value, sc = W / len, scY = H / fh;
       svg.onpointerdown = (e) => {
         const i = e.target.dataset?.op;
-        if (i === undefined) { st.sel = -1; render(); return; }
+        if (i === undefined) {
+          if (tappedTwice('wall|' + st.side + st.floor + st.wall)) { addWindow(e); return; }
+          st.sel = -1; render(); return;
+        }
         st.sel = +i;
+        svg.querySelectorAll('[data-op]').forEach((el) => el.classList.toggle('sel', el === e.target));
         const list = own(), q = list[st.sel], x0 = e.clientX, y0 = e.clientY, p0 = q.p, b0 = q.b, t0 = q.t;
         svg.setPointerCapture(e.pointerId);
         let moved = false;
@@ -1325,25 +1615,27 @@ export class Editor {
           const el = svg.querySelector(`[data-op="${st.sel}"]`);
           el.setAttribute('x', (q.p * len - q.w / 2) * sc); el.setAttribute('y', H - q.t * scY);
         };
-        svg.onpointerup = () => { svg.onpointermove = svg.onpointerup = null; apply(); };
-        if (!moved) render();
+        svg.onpointerup = () => { svg.onpointermove = svg.onpointerup = null; if (moved) apply(); else render(); };
       };
-      svg.ondblclick = (e) => {
-        if (e.target.dataset?.op !== undefined) return;
-        const list = own(); if (list.length >= DESIGN_LIMITS.ops) return;
+      const addWindow = (e) => {
+        const list = own(); if (list.length >= maxOps()) { render(); return; }
         const p = num((e.clientX - R().left) / sc / len, 0.7 / len, 1 - 0.7 / len);
         list.push({ p, w: 1.4, b: 1, t: Math.min(2.1, fh - 0.2) }); st.sel = list.length - 1; apply();
       };
       $('bd-count').onchange = () => {
-        const list = own(), n = num(Math.round(+$('bd-count').value || 0), 0, DESIGN_LIMITS.ops - list.filter((p) => p.b < 0.05).length);
+        const list = own(), n = num(Math.round(+$('bd-count').value || 0), 0, maxOps() - list.filter((p) => p.b < 0.05).length);
         const doors = list.filter((p) => p.b < 0.05), wins = list.filter((p) => p.b >= 0.05);
         const like = wins[0] || { w: 1.4, b: 1, t: Math.min(2.1, fh - 0.2) };
         while (wins.length > n) wins.pop();
         while (wins.length < n) wins.push({ ...like });
         list.length = 0; list.push(...doors, ...wins); evenly(list); st.sel = -1; apply();
       };
-      $('bd-addwin').onclick = () => { const list = own(); if (list.length < DESIGN_LIMITS.ops) { list.push({ p: 0.5, w: 1.4, b: 1, t: Math.min(2.1, fh - 0.2) }); st.sel = list.length - 1; apply(); } };
-      $('bd-adddoor').onclick = () => { if (st.floor) return; const list = own(); if (list.length < DESIGN_LIMITS.ops) { list.push({ p: 0.5, w: 1.8, b: 0, t: Math.min(2.3, fh - 0.2) }); st.sel = list.length - 1; apply(); } };
+      $('bd-addwin').onclick = () => { const list = own(); if (list.length < maxOps()) { list.push({ p: 0.5, w: Math.min(1.4, len - 0.4), b: 1, t: Math.min(2.1, fh - 0.2) }); st.sel = list.length - 1; apply(); } };
+      $('bd-adddoor').onclick = () => {
+        if (!plan() && st.floor) return;
+        const list = own(); if (list.length >= maxOps()) return;
+        list.push({ p: 0.5, w: Math.min(plan() ? 1.4 : 1.8, len - 0.2), b: 0, t: Math.min(plan() ? 2.2 : 2.3, fh - 0.2) }); st.sel = list.length - 1; apply();
+      };
       $('bd-even').onclick = () => { evenly(own()); apply(); };
       $('bd-del') && ($('bd-del').onclick = () => { own().splice(st.sel, 1); st.sel = -1; apply(); });
       $('bd').querySelectorAll('[data-f]').forEach((inp) => {
@@ -1357,17 +1649,26 @@ export class Editor {
           apply();
         };
       });
-      $('bd-up').onclick = () => { const fl = floorsOf(); own(); fl.length = st.floor + 1; apply(); this.toast('Floors above use this layout'); };
-      $('bd-all').onclick = () => {
+    };
+    const wire = () => {
+      $('bd').querySelectorAll('[data-side]').forEach((b) => { b.onclick = () => { st.side = b.dataset.side; st.sel = -1; st.wall = -1; render(); }; });
+      $('bd-floor').onchange = () => { st.floor = +$('bd-floor').value; st.sel = -1; st.wall = -1; render(); };
+      if (plan()) wirePlan();
+      if ($('bd-wall')) wireElev();
+      $('bd-up').onclick = () => {
+        if (plan()) { ownIw(); o.design.iw.length = st.floor + 1; } else { const fl = floorsOf(); own(); fl.length = st.floor + 1; }
+        apply(); this.toast(plan() ? 'Floors above have these walls' : 'Floors above use this layout');
+      };
+      $('bd-all') && ($('bd-all').onclick = () => {
         const fl = floorsOf();
-        for (const k of ['f', 'b', 'l', 'r']) {
+        for (const k of DESIGN_SIDES) {
           if (k === st.side) continue;
           const kLen = k === 'f' || k === 'b' ? o.w : o.d;
           // the same layout, scaled to that side; doors only stay where they fit
           o.design.s[k] = fl.map((list) => list.filter((p) => p.w < kLen - 0.6).map((p) => ({ ...p, p: num(p.p, (p.w / 2 + 0.1) / kLen, 1 - (p.w / 2 + 0.1) / kLen) })));
         }
         apply(); this.toast('Every side has this layout');
-      };
+      });
       const field = (id, fn) => { $(id).onchange = () => { const v = +$(id).value; if (Number.isFinite(v)) { fn(v); apply(); this.refreshProps(); } }; };
       field('bd-fh', (v) => { o.design.fh = v; });
       field('bd-w', (v) => { o.w = v; });
@@ -1381,7 +1682,7 @@ export class Editor {
       $('bd-apply').onclick = () => {
         const got = parseBuildingCode($('bd-paste').value);
         if (!got) { this.toast('That is not a building code', true); return; }
-        Object.assign(o, got); st.sel = -1; apply(); this.refreshProps(); this.toast('Building code applied');
+        Object.assign(o, got); st.sel = -1; st.wall = -1; apply(); this.refreshProps(); this.toast('Building code applied');
       };
       $('bd-reset').onclick = () => { delete o.design; apply(false); this.closeDialog(); this.refreshProps(); this.toast('Classic layout'); };
       $('bd-done').onclick = () => { this.closeDialog(); this.refreshProps(); this.refreshStatus(); };
@@ -1750,26 +2051,29 @@ export class Editor {
     const flatH = this.brush.flatFrom === 'start' ? this.strokeFlatH : this.brush.flatH;
     const cx = h.point.x, cz = h.point.z;
     if (tool === 'foliage') { this.paintFoliage(cx, cz, shift, dt); return; }
-    const i0 = Math.max(0, Math.floor(cx + L.w / 2 - R)), i1 = Math.min(L.w - 1, Math.ceil(cx + L.w / 2 + R));
-    const j0 = Math.max(0, Math.floor(cz + L.d / 2 - R)), j1 = Math.min(L.d - 1, Math.ceil(cz + L.d / 2 + R));
+    const { nx, nz } = gridOf(L);
+    const i0 = Math.max(0, Math.floor((cx + L.w / 2 - R) / CELL)), i1 = Math.min(nx - 1, Math.ceil((cx + L.w / 2 + R) / CELL));
+    const j0 = Math.max(0, Math.floor((cz + L.d / 2 - R) / CELL)), j1 = Math.min(nz - 1, Math.ceil((cz + L.d / 2 + R) / CELL));
     const inPlay = i1 >= i0 && j1 >= j0;        // the brush may be out over the background only
-    // smooth reads its neighbours before any cell in the brush is changed
+    // smooth reads its neighbours before any cell in the brush is changed (averaging about 1 m round, ~2.5 m across)
     const sw = i1 - i0 + 1, smooth = tool === 'smooth' && inPlay ? new Float32Array(sw * (j1 - j0 + 1)) : null;
+    const sr = Math.max(1, Math.round(1 / CELL));
     if (smooth) for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       let s = 0, n = 0;
-      for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) {
+      for (let b = -sr; b <= sr; b++) for (let a = -sr; a <= sr; a++) {
         const ii = i + a, jj = j + b;
-        if (ii < 0 || jj < 0 || ii >= L.w || jj >= L.d) continue;
-        s += L.h[jj * L.w + ii]; n++;
+        if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
+        s += L.h[jj * nx + ii]; n++;
       }
       smooth[(j - j0) * sw + i - i0] = s / n;
     }
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const x = i + 0.5 - L.w / 2, z = j + 0.5 - L.d / 2;
-      const dd = Math.hypot(x - cx, z - cz) / R;
+      const x = (i + 0.5) * CELL - L.w / 2, z = (j + 0.5) * CELL - L.d / 2;
+      // a brush smaller than a cell still reaches the one under it
+      const dd = Math.hypot(x - cx, z - cz) / Math.max(R, CELL * 0.75);
       if (dd >= 1) continue;
       const f = 1 - dd * dd * (3 - 2 * dd);              // smooth falloff
-      const k = j * L.w + i;
+      const k = j * nx + i;
       switch (tool) {
         case 'raise': L.h[k] += S * f * dt; break;
         case 'lower': L.h[k] -= S * f * dt; break;

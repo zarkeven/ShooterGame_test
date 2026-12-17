@@ -53,6 +53,22 @@ export class Terrain {
     this.rt = new Float32Array(n).fill(NaN);     // roof top
     this.kind = new Uint8Array(n);
   }
+  // Smooth ground (level-editor levels): drawn like a background, from the heights as they are, with no terraces or
+  // cliffs, while collision stays one box column per cell at the drawn height in the cell's middle, on a q m step (so
+  // feet stay within a few cm of the drawn ground except on the sides of very steep slopes, which can't be walked up).
+  // drawH keeps the drawn heights; h becomes the collision heights. After changing drawH, refreshSmooth(range).
+  smoothGround(q = 0.2) {
+    this.drawH = new Float32Array(this.h); this.drawSmooth = Infinity; this.steepRock = true; this.smoothQ = q;
+    this.refreshSmooth(0, 0, this.nx - 1, this.nz - 1);
+  }
+  // collision heights for an inclusive cell range whose drawn heights changed (and one cell round: a cell's middle
+  // averages its corners, which take in the cells round them)
+  refreshSmooth(i0, j0, i1, j1) {
+    const q = this.smoothQ;
+    for (let j = Math.max(0, j0 - 1); j <= Math.min(this.nz - 1, j1 + 1); j++) for (let i = Math.max(0, i0 - 1); i <= Math.min(this.nx - 1, i1 + 1); i++) {
+      this.h[j * this.nx + i] = Math.round(this.surfaceY(this.cx(i), this.cz(j)) / q) * q;
+    }
+  }
   cx(i) { return this.x0 + (i + 0.5) * this.cell; }
   cz(j) { return this.z0 + (j + 0.5) * this.cell; }
   at(x, z) {
@@ -63,8 +79,8 @@ export class Terrain {
   heightAt(x, z) { const k = this.at(x, z); return k < 0 ? 0 : this.h[k]; }
   // Height of the drawn ground at x, z: the top surface buildMesh makes (corners averaged with neighbours within
   // `smooth`, each cell split along its (i,j)-(i+1,j+1) diagonal). null outside the grid or on a skipped cell.
-  surfaceY(x, z, smooth = 0.45) {
-    const { nx, nz, cell, x0, z0, h, rt } = this;
+  surfaceY(x, z, smooth = this.drawSmooth ?? 0.45) {
+    const { nx, nz, cell, x0, z0, rt } = this, h = this.drawH || this.h;
     const fx = (x - x0) / cell, fz = (z - z0) / cell, i = Math.floor(fx), j = Math.floor(fz);
     if (i < 0 || j < 0 || i >= nx || j >= nz || this.skip?.(i, j)) return null;
     const top = (k) => (Number.isNaN(rt[k]) ? h[k] : rt[k]);
@@ -143,9 +159,9 @@ export class Terrain {
   // walkable terraces; Infinity = no cliffs at all); skirt: true drops a rock face to the base along every edge whose
   // neighbour isn't drawn (grid edge or skipped), so two terrains meeting at a seam never show a gap.
   buildMesh(region = null, material = null, opts = {}) {
-    const { nx, nz, cell, x0, z0, h, rb, rt } = this;
-    const top = (k) => (Number.isNaN(rt[k]) ? h[k] : rt[k]);
-    const SMOOTH = opts.smooth ?? 0.45;
+    const { nx, nz, cell, x0, z0, h, rb, rt } = this, D = this.drawH || h;
+    const top = (k) => (Number.isNaN(rt[k]) ? D[k] : rt[k]);
+    const SMOOTH = opts.smooth ?? this.drawSmooth ?? 0.45;
     const skipK = opts.skip ? (k) => opts.skip(k % nx, Math.floor(k / nx)) : () => false;
     const ri0 = region ? Math.max(0, region.i0) : 0, rj0 = region ? Math.max(0, region.j0) : 0;
     const ri1 = region ? Math.min(nx, region.i1) : nx, rj1 = region ? Math.min(nz, region.j1) : nz;
@@ -197,7 +213,13 @@ export class Terrain {
       if (skipK(k)) continue;
       const ax = x0 + i * cell, az = z0 + j * cell, bx = ax + cell, bz = az + cell;
       const c = corner.subarray(cOf(k), cOf(k) + 4);
-      quad([ax, c[0], az], [bx, c[1], az], [bx, c[2], bz], [ax, c[3], bz], groundColor(k));
+      let rgb = groundColor(k);
+      if (this.steepRock) {
+        // smooth ground has no cliff faces: slopes steeper than about 45 degrees turn to rock instead
+        const t = Math.min(1, Math.max(0, ((Math.max(...c) - Math.min(...c)) / cell - 0.9) / 0.8));
+        if (t > 0) { const g = rgb; rgb = (p) => { const a = g(p), b = wallColor(p); return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }; }
+      }
+      quad([ax, c[0], az], [bx, c[1], az], [bx, c[2], bz], [ax, c[3], bz], rgb);
       if (!Number.isNaN(rb[k])) {
         // cave: floor and ceiling
         const gc = (p) => tint(KIND_COLORS[KIND.gravel], p[0], p[1], p[2], 0.55);
@@ -206,7 +228,7 @@ export class Terrain {
       }
     }
     // vertical faces between neighbouring columns
-    const solid = (k) => (Number.isNaN(rb[k]) ? [[this.base, h[k]]] : [[this.base, h[k]], [rb[k], rt[k]]]);
+    const solid = (k) => (Number.isNaN(rb[k]) ? [[this.base, D[k]]] : [[this.base, D[k]], [rb[k], rt[k]]]);
     const minus = (a, b) => {               // interval set a minus interval set b
       let out = a.map((s) => [...s]);
       for (const [b0, b1] of b) {

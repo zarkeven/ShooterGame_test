@@ -45,7 +45,12 @@ export function kit(world, s) {
     return s > 0 ? world.boxMM(x1, y1, z1, x2, y2, z2, surface, opts)
       : world.boxMM(a + c - x2, y1, b + d - z2, a + c - x1, y2, b + d - z1, surface, opts);
   };
-  let roofHole = null;
+  let roofHole = null, keepOut = [];
+  // world xz rect [x0, z0, x1, z1] from a rect in the same local frame as local() (interior walls keep out of it)
+  const keep = (a, b, c, d, flipZ = false) => (x1, z1, x2, z2) => {
+    if (flipZ) [z1, z2] = [b + d - z2, b + d - z1];
+    keepOut.push(s > 0 ? [x1, z1, x2, z2] : [a + c - x2, b + d - z2, a + c - x1, b + d - z1]);
+  };
   // A switchback stairwell along a long wall (floors >= 3, roof access, or where the old single flight would block a
   // door). It goes by the "south" wall (s = 1) unless that has a door and the north one doesn't; with doors in both it
   // stands 1.2 m in from the south wall, leaving a corridor from the door. Odd flights climb +x in the lane by the
@@ -70,6 +75,8 @@ export function kit(world, s) {
     // the hole a floor needs over flight k: the lane plus the divider beside it
     const hole = (k) => (k % 2 === 1 ? [zw, lane[1][0]] : [lane[0][1], lane[1][1]]);
     const railH = 1.0, top = withRoof ? floors * fh + 0.3 : (floors - 1) * fh;
+    // interior walls stay out of the whole stairwell band (flights, landings, the corridor by the wall)
+    keep(a, b, c, d, flipZ)(x0, wallZ, xe, lane[1][1] + 0.1);
     for (let k = 1; k < floors; k++) flight(k, (k - 1) * fh, fh, 12);
     if (withRoof) flight(floors, (floors - 1) * fh, fh + 0.3, 13);
     // wall between the lanes from the first floor's slab up (on the ground you can step onto the first flight from the side)
@@ -92,6 +99,38 @@ export function kit(world, s) {
     else R(h1, y, z0, h1 + 0.08, y + railH, z1, 'dark');
     if (!odd) R(h0, y, z1, h1, y + railH, z1 + 0.08, 'dark');
     else if (corridor) R(h0, y, z0 - 0.08, h1, y + railH, z0, 'dark');
+  }
+  // Interior walls (level editor designs): inner(f) -> [{x1, z1, x2, z2, ops: [{m, w, b, t}]}] in world coordinates
+  // (m: an opening's middle as a world coordinate along the wall). Each runs along one axis, is clamped to the
+  // inside of the outer walls and is cut where it would cross the stairs (keepOut); a piece keeps the openings that
+  // fit in it whole, and pieces under 0.3 m go.
+  const IW_T = 0.15;
+  function innerWalls(a, b, c, d, t, floors, fh, surf, inner) {
+    const lo = [a + t, b + t], hi = [c - t, d - t];
+    for (let f = 0; f < floors; f++) {
+      for (const q of inner(f) || []) {
+        const alongX = Math.abs(q.x2 - q.x1) >= Math.abs(q.z2 - q.z1), u = alongX ? 0 : 1, v = 1 - u;
+        const P = [[q.x1, q.z1], [q.x2, q.z2]];
+        const cv = Math.max(lo[v] + IW_T / 2, Math.min(hi[v] - IW_T / 2, P[0][v]));
+        let s0 = Math.max(lo[u], Math.min(P[0][u], P[1][u])), s1 = Math.min(hi[u], Math.max(P[0][u], P[1][u]));
+        // ends within 0.25 m of an outer wall meet it
+        if (s0 - lo[u] < 0.25) s0 = lo[u];
+        if (hi[u] - s1 < 0.25) s1 = hi[u];
+        let pieces = [[s0, s1]];
+        for (const r of keepOut) {
+          const [ru0, ru1, rv0, rv1] = u === 0 ? [r[0], r[2], r[1], r[3]] : [r[1], r[3], r[0], r[2]];
+          if (cv + IW_T / 2 <= rv0 || cv - IW_T / 2 >= rv1) continue;
+          pieces = pieces.flatMap(([p0, p1]) => (ru1 <= p0 || ru0 >= p1 ? [[p0, p1]] : [[p0, ru0], [ru1, p1]]));
+        }
+        for (const [p0, p1] of pieces) {
+          if (p1 - p0 < 0.3) continue;
+          const ops = (q.ops || []).filter((o) => o.m - o.w / 2 >= p0 + 0.05 && o.m + o.w / 2 <= p1 - 0.05)
+            .map((o) => ({ at: o.m - p0, w: o.w, bottom: o.b, top: Math.min(o.t, fh - 0.05) }));
+          if (alongX) world.wall(p0, cv, p1, cv, f * fh, fh, IW_T, surf, ops);
+          else world.wall(cv, p0, cv, p1, f * fh, fh, IW_T, surf, ops);
+        }
+      }
+    }
   }
   const k = {
     s, X, Z, box, boxMM, rect, dir,
@@ -134,7 +173,7 @@ export function kit(world, s) {
     // Level editor designs: o.fh (floor height) and o.openings(worldSide, floor) -> [{p, w, b, t}] in place of the usual
     // doors and windows (p: 0..1 along the side from the left as seen from outside; see level.js sanitizeDesign).
     house(x1, z1, x2, z2, o = {}) {
-      roofHole = null;
+      roofHole = null; keepOut = [];
       const [a, b, c, d] = rect(x1, z1, x2, z2);
       const floors = o.floors ?? 1, surf = o.surface ?? 'wall', t = 0.3, fh = o.fh ?? 3.2, w = c - a, dd = d - b;
       world.beginBuilding({ id: (o.id ?? 'house') + (s > 0 ? '.a' : '.b'), model: o.model ?? 'townhouse', style: o.style, roofAccess: !!o.roof, rot: s > 0 ? 0 : Math.PI, surface: surf });
@@ -171,6 +210,7 @@ export function kit(world, s) {
       else if (floors >= 2) {
         // stairs along one long wall (rotated with the side), then the upper slab with a hole over them
         const run = 5.2, sw = 1.5;
+        keep(a, b, c, d)(a + t, b + t, a + t + 0.1 + run + 1.2, b + t + sw + 0.6);
         if (s > 0) {
           const sx = a + t + 0.1, sz = b + t + sw / 2;
           world.stairs(sx, 0, sz, sw, fh, run, 12, '+x', 'concrete');
@@ -185,6 +225,7 @@ export function kit(world, s) {
           world.boxMM(sx - run + 1.2, fh, d - t - sw - 0.2, c - t, fh + 1.0, d - t - sw - 0.12, 'dark');
         }
       }
+      if (o.inner) innerWalls(a, b, c, d, t, floors, fh, surf, o.inner);
       const top = floors * fh;
       if (o.roof) {
         // the stairwell carries on through a hatch in the roof, so the roof has a hole and a closed parapet
@@ -199,7 +240,8 @@ export function kit(world, s) {
         world.boxMM(a - 0.2, py, b + 0.05, a + 0.05, py + 0.8, d - 0.05, surf, { part: 'parapet' });
         world.boxMM(c - 0.05, py, b + 0.05, c + 0.2, py + 0.8, d - 0.05, surf, { part: 'parapet' });
       } else world.boxMM(a - 0.2, top, b - 0.2, c + 0.2, top + 0.3, d + 0.2, 'roof');
-      world.endBuilding();
+      const rec = world.endBuilding();
+      if (rec) rec.keepOut = keepOut;      // (the level editor's building designer shows where the stairs keep walls out)
     },
   };
   return k;

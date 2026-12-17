@@ -31,7 +31,7 @@ import { sanitizeModel, modelId, registerModel, getModel, modelGroup, modelColli
 
 export const LEVEL_VERSION = 1;
 // ------------------------------------------------------------------ BACKGROUND
-// A heightfield (BG_CELL m cells, the same 1 m as the playable ground; saves before build 46 had 4 m cells and are
+// A heightfield (BG_CELL m cells, twice the playable ground's CELL; saves before build 46 had 4 m cells and are
 // resampled on load, see BG_OLD_CELL) reaching mx / mz metres out from each side of the playable area (by default
 // as far again as the level is wide / deep, so the whole thing is 3 x 3 = 9 times the playable area). It is scenery:
 // drawn smooth (no terraces, no cliffs), no collision, and players stay inside the playable area's edge walls. Cells
@@ -39,6 +39,19 @@ export const LEVEL_VERSION = 1;
 // { mx, mz, h: Float32Array(nx*nz), kind: Uint8Array(nx*nz) }, grid from bgGrid(L).
 export const BG_CELL = 1, BG_OLD_CELL = 4, BG_H_MIN = -20, BG_H_MAX = 120, BG_STYLES = ['flat', 'hills', 'mountains'];
 export const H_MIN = -6, H_MAX = 30;
+// Playable terrain: CELL m cells (0.5 m: finer slopes and paint), L.h / L.kind are gridOf(L).nx * nz, row by row from
+// the -x, -z corner. Saves record it as c; saves without it had 1 m cells and are upsampled on load (each old cell
+// becomes four identical ones, so an old level collides exactly as before).
+export const CELL = 0.5, OLD_CELL = 1;
+// The ground is smooth (terrain.js smoothGround): drawn with no terraces or cliffs, colliding per cell at the drawn
+// height in its middle, on GROUND_Q m steps.
+export const GROUND_Q = 0.2;
+export const gridOf = (L) => ({ nx: Math.round(L.w / CELL), nz: Math.round(L.d / CELL) });
+// the cell index under world x, z (-1 outside the playable area)
+export function cellAt(L, x, z) {
+  const { nx, nz } = gridOf(L), i = Math.floor((x + L.w / 2) / CELL), j = Math.floor((z + L.d / 2) / CELL);
+  return i < 0 || j < 0 || i >= nx || j >= nz ? -1 : j * nx + i;
+}
 export const SIZE_MIN = 24, SIZE_MAX = 384;
 export const MAX_OBJECTS = 4000;
 const MAX_LAMPS = 24;
@@ -107,15 +120,17 @@ const num = (v, a, b, def) => (Number.isFinite(+v) ? clamp(+v, a, b) : def);
 // ------------------------------------------------------------------ creation
 export function newLevel(w = 192, d = 192, opts = {}) {
   w = Math.round(clamp(w, SIZE_MIN, SIZE_MAX)); d = Math.round(clamp(d, SIZE_MIN, SIZE_MAX));
-  const L = { v: LEVEL_VERSION, name: opts.name || 'Untitled level', w, d, env: opts.env || 'day', h: new Float32Array(w * d), kind: new Uint8Array(w * d), objects: [] };
+  const nx = Math.round(w / CELL), nz = Math.round(d / CELL);
+  const L = { v: LEVEL_VERSION, name: opts.name || 'Untitled level', w, d, env: opts.env || 'day', h: new Float32Array(nx * nz), kind: new Uint8Array(nx * nz), objects: [] };
   L.bg = null; L.grass = []; L.models = {};
   if (opts.hills) {
+    // noise sampled per metre (x, z from the corner), the same hills whatever the cell size
     const seed = (opts.seed ?? Math.floor(Math.random() * 1000)) | 0;
-    for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) {
-      const k = j * w + i;
-      const n = fbmLocal(i * 0.045, j * 0.045, seed, 4);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const k = j * nx + i, x = (i + 0.5) * CELL - 0.5, z = (j + 0.5) * CELL - 0.5;
+      const n = fbmLocal(x * 0.045, z * 0.045, seed, 4);
       L.h[k] = Math.max(0, (n - 0.45) * 9);
-      L.kind[k] = fbmLocal(i * 0.09, j * 0.09, seed + 5, 2) > 0.55 ? 2 : 0;
+      L.kind[k] = fbmLocal(x * 0.09, z * 0.09, seed + 5, 2) > 0.55 ? 2 : 0;
     }
   }
   // a spawn for each team at opposite ends
@@ -181,7 +196,7 @@ export function makeBackground(L, style = 'mountains', seed = 11) {
   for (let j = 0; j < G.nz; j++) for (let i = 0; i < G.nx; i++) {
     const k = j * G.nx + i, x = G.x0 + (i + 0.5) * BG_CELL, z = G.z0 + (j + 0.5) * BG_CELL;
     const ex = clamp(x, -hw, hw), ez = clamp(z, -hd, hd), dist = Math.hypot(x - ex, z - ez);
-    const li = Math.floor(ex + L.w / 2), lj = Math.floor(ez + L.d / 2), edgeK = lj * L.w + li;
+    const edgeK = cellAt(L, ex, ez);
     const edgeH = L.h[edgeK] ?? 0, edgeKind = L.kind[edgeK] ?? 0;
     const n1 = fbmLocal(x * 0.012, z * 0.012, seed, 4), n2 = fbmLocal(x * 0.035, z * 0.035, seed + 9, 3);
     const far = Math.min(1, dist / reach);
@@ -209,7 +224,7 @@ export function backgroundTerrain(L) {
     const ax = G.x0 + i * BG_CELL, az = G.z0 + j * BG_CELL;
     if (ax + BG_CELL <= -L.w / 2 || ax >= L.w / 2 || az + BG_CELL <= -L.d / 2 || az >= L.d / 2) continue;
     let lo = Infinity;
-    for (let z = Math.max(az, -L.d / 2); z < Math.min(az + BG_CELL, L.d / 2); z++) for (let x = Math.max(ax, -L.w / 2); x < Math.min(ax + BG_CELL, L.w / 2); x++) lo = Math.min(lo, heightAt(L, x + 0.01, z + 0.01));
+    for (let z = Math.max(az, -L.d / 2); z < Math.min(az + BG_CELL, L.d / 2) - 1e-6; z += CELL) for (let x = Math.max(ax, -L.w / 2); x < Math.min(ax + BG_CELL, L.w / 2) - 1e-6; x += CELL) lo = Math.min(lo, heightAt(L, x + 0.01, z + 0.01));
     if (lo < Infinity) T.h[j * G.nx + i] = Math.min(T.h[j * G.nx + i], lo - 0.3);
   }
   T.skip = (i, j) => bgHole(L, G, i, j);
@@ -217,11 +232,10 @@ export function backgroundTerrain(L) {
 }
 export const BG_MESH = { smooth: Infinity, skirt: true };
 
-// Terrain height (quantised the way the game builds it) at world x, z.
+// Terrain height near world x, z, close to what the game collides with (the cell's height on GROUND_Q steps).
 export function heightAt(L, x, z) {
-  const i = Math.floor(x + L.w / 2), j = Math.floor(z + L.d / 2);
-  if (i < 0 || j < 0 || i >= L.w || j >= L.d) return 0;
-  return Math.round(L.h[j * L.w + i] / 0.4) * 0.4;
+  const k = cellAt(L, x, z);
+  return k < 0 ? 0 : Math.round(L.h[k] / GROUND_Q) * GROUND_Q;
 }
 
 export function cloneLevel(L) {
@@ -360,7 +374,7 @@ export function serializeLevel(L, opts = {}) {
   const dm = new Int16Array(L.h.length);
   for (let k = 0; k < L.h.length; k++) dm[k] = Math.round(L.h[k] * 10);
   return {
-    v: LEVEL_VERSION, name: L.name, w: L.w, d: L.d, env: L.env,
+    v: LEVEL_VERSION, name: L.name, w: L.w, d: L.d, c: CELL, env: L.env,
     h: toB64(new Uint8Array(dm.buffer)), kind: toB64(L.kind),
     bg: L.bg ? (() => { const b = new Int16Array(L.bg.h.length); for (let k = 0; k < b.length; k++) b[k] = Math.round(L.bg.h[k] * 10); return { mx: L.bg.mx, mz: L.bg.mz, c: BG_CELL, h: toB64(new Uint8Array(b.buffer)), kind: toB64(L.bg.kind) }; })() : undefined,
     grass: L.grass?.length ? encodeGrass(L.grass) : undefined,
@@ -394,18 +408,29 @@ export function deserializeLevel(raw) {
   if (!raw || typeof raw !== 'object') throw new Error('Not a level file');
   const w = Math.round(+raw.w), d = Math.round(+raw.d);
   if (!(w >= SIZE_MIN && w <= SIZE_MAX && d >= SIZE_MIN && d <= SIZE_MAX)) throw new Error('Level size is out of range');
-  const n = w * d;
-  const L = { v: LEVEL_VERSION, name: String(raw.name || 'Untitled level').slice(0, 40), w, d, env: ENVS[raw.env] ? raw.env : 'day', h: new Float32Array(n), kind: new Uint8Array(n), objects: [] };
+  // c: the cell size the terrain was saved with (missing = an old save's 1 m cells, upsampled to CELL)
+  const cell = raw.c === CELL ? CELL : OLD_CELL, up = Math.round(cell / CELL);
+  const sx = Math.round(w / cell), sz = Math.round(d / cell), n = sx * sz;
+  const L = { v: LEVEL_VERSION, name: String(raw.name || 'Untitled level').slice(0, 40), w, d, env: ENVS[raw.env] ? raw.env : 'day', h: null, kind: null, objects: [] };
+  const sh = new Float32Array(n), sk = new Uint8Array(n);
   if (typeof raw.h === 'string') {
     const bytes = fromB64(raw.h);
     if (bytes.length !== n * 2) throw new Error('Terrain data is the wrong size');
-    const dm = new Int16Array(bytes.buffer, bytes.byteOffset, n);
-    for (let k = 0; k < n; k++) L.h[k] = clamp(dm[k] / 10, H_MIN, H_MAX);
+    const dm = new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + n * 2));
+    for (let k = 0; k < n; k++) sh[k] = clamp(dm[k] / 10, H_MIN, H_MAX);
   }
   if (typeof raw.kind === 'string') {
     const bytes = fromB64(raw.kind);
     if (bytes.length !== n) throw new Error('Terrain paint data is the wrong size');
-    for (let k = 0; k < n; k++) L.kind[k] = bytes[k] < KINDS.length ? bytes[k] : 0;
+    for (let k = 0; k < n; k++) sk[k] = bytes[k] < KINDS.length ? bytes[k] : 0;
+  }
+  if (up === 1) { L.h = sh; L.kind = sk; } else {
+    const nx = sx * up, nz = sz * up;
+    L.h = new Float32Array(nx * nz); L.kind = new Uint8Array(nx * nz);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const s = Math.floor(j / up) * sx + Math.floor(i / up), k = j * nx + i;
+      L.h[k] = sh[s]; L.kind[k] = sk[s];
+    }
   }
   L.bg = null;
   if (raw.bg && typeof raw.bg === 'object' && typeof raw.bg.h === 'string' && typeof raw.bg.kind === 'string') {
@@ -600,8 +625,13 @@ const FLIP_SIDE = { n: 's', s: 'n', e: 'w', w: 'e' };
 // middle is along the side, 0..1 from the left end as you look at that side from outside, so a layout keeps its place
 // when the building is resized; w = width, b / t = bottom / top above that floor (b = 0: a doorway). Floors past the
 // end of a side's list repeat its last one. Without a design a building has the classic layout (DEFAULT_DESIGN).
+// Interior walls: iw = [floor0, floor1, ...] (floors past the end repeat the last), a floor = [{x1, z1, x2, z2, ops}].
+// x runs across the building from its left to its right, z from its front to its back, both 0..1 of the outside size
+// (so walls keep their place when it is resized); each wall runs along x or along z. ops are openings as on the sides,
+// p from (x1, z1) towards (x2, z2); doorways (b = 0) on any floor. The kit clamps them inside the outer walls and
+// keeps them out of the stairs.
 export const DESIGN_SIDES = ['f', 'b', 'l', 'r'];
-export const DESIGN_LIMITS = { fh: [2.8, 4], ops: 12, w: [0.5, 12], b: [0, 3.3], minH: 0.5 };
+export const DESIGN_LIMITS = { fh: [2.8, 4], ops: 12, w: [0.5, 12], b: [0, 3.3], minH: 0.5, iw: 24, iwOps: 4 };
 export function sanitizeDesign(d) {
   if (!d || typeof d !== 'object' || !d.s) return null;
   const fh = r2(num(d.fh, ...DESIGN_LIMITS.fh, 3.2));
@@ -614,7 +644,19 @@ export function sanitizeDesign(d) {
     const floors = Array.isArray(d.s[k]) && d.s[k].length ? d.s[k].slice(0, 10) : [[]];
     s[k] = floors.map((f) => (Array.isArray(f) ? f.slice(0, DESIGN_LIMITS.ops).map(op) : []));
   }
-  return { fh, s };
+  const out = { fh, s };
+  if (Array.isArray(d.iw) && d.iw.length) {
+    const f4 = (v) => Math.round(num(v, 0, 1, 0.5) * 10000) / 10000;
+    const wall = (q) => {
+      if (!q || typeof q !== 'object') return null;
+      let x1 = f4(q.x1), z1 = f4(q.z1), x2 = f4(q.x2), z2 = f4(q.z2);
+      if (Math.abs(x2 - x1) >= Math.abs(z2 - z1)) z2 = z1; else x2 = x1;
+      if (x1 === x2 && z1 === z2) return null;
+      return { x1, z1, x2, z2, ops: Array.isArray(q.ops) ? q.ops.slice(0, DESIGN_LIMITS.iwOps).map(op) : [] };
+    };
+    out.iw = d.iw.slice(0, 10).map((f) => (Array.isArray(f) ? f.slice(0, DESIGN_LIMITS.iw).map(wall).filter(Boolean) : []));
+  }
+  return out;
 }
 const r2 = (v) => Math.round(v * 100) / 100;
 // the classic layout as a design (what the designer starts from): a door or window in the middle of the ground floor and
@@ -737,7 +779,18 @@ function placeQuarter(world, o, opts) {
         for (const ch of DESIGN_SIDES) local[SIDES[(r + LOCAL_SIDE[ch]) % 4]] = o.design.s[ch];
         openings = (side, f) => { const fl = local[side]; return fl[Math.min(f, fl.length - 1)]; };
       }
-      world.buildAt(o.y, () => kit(world, s).house(...rect, { floors: o.floors, doors: sides.join(''), roof: !!o.roof, surface: o.surface || 'wall', style: tintStyle(o.surface), model: o.model, id: bldId(o), fh: o.design?.fh, openings }));
+      // interior walls: building-local fractions -> world, turned by the quarter turn (right = (cos, -sin), back = (sin, cos))
+      let inner = null;
+      if (o.design?.iw?.length) {
+        const C = [1, 0, -1, 0][r], S = [0, 1, 0, -1][r], iw = o.design.iw;
+        const P = (fx, fz) => { const lx = (fx - 0.5) * o.w, lz = (fz - 0.5) * o.d; return [o.x + lx * C + lz * S, o.z - lx * S + lz * C]; };
+        inner = (f) => iw[Math.min(f, iw.length - 1)].map((q) => {
+          const [x1, z1] = P(q.x1, q.z1), [x2, z2] = P(q.x2, q.z2), ax = Math.abs(x2 - x1) >= Math.abs(z2 - z1);
+          const m = (p) => (ax ? x1 + (x2 - x1) * p : z1 + (z2 - z1) * p);
+          return { x1, z1, x2, z2, ops: q.ops.map((op) => ({ m: m(op.p), w: op.w, b: op.b, t: op.t })) };
+        });
+      }
+      world.buildAt(o.y, () => kit(world, s).house(...rect, { floors: o.floors, doors: sides.join(''), roof: !!o.roof, surface: o.surface || 'wall', style: tintStyle(o.surface), model: o.model, id: bldId(o), fh: o.design?.fh, openings, inner }));
       break;
     }
     case 'water': water(world, o.x - W / 2, o.z - D / 2, o.x + W / 2, o.z + D / 2, o.y, WATER_TINTS[o.tint] ?? WATER_TINTS.sea); break;
@@ -878,9 +931,9 @@ export function buildLevel(world, L) {
   const x0 = -L.w / 2, z0 = -L.d / 2, x1 = L.w / 2, z1 = L.d / 2;
   world.bounds = { minX: x0, maxX: x1, minZ: z0, maxZ: z1 };
   const env = ENVS[L.env] || ENVS.day;
-  const T = new Terrain(x0, z0, x1, z1, 1);
+  const T = new Terrain(x0, z0, x1, z1, CELL);
   T.h.set(L.h); T.kind.set(L.kind);
-  T.quantize(0.4);
+  T.smoothGround(GROUND_Q);
   if (env.wallColor) T.wallColor = env.wallColor;
   T.build(world, L.bg ? { skirt: true } : undefined);
   let B = null;
