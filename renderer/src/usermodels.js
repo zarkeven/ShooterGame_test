@@ -160,6 +160,7 @@ export function modelColliders(id, scale, mode) {
   const bb = r.m.bb.map((v) => v * scale);
   let out;
   if (mode === 'box') out = [bb];
+  else if (mode === 'trunk') out = [trunkBox(r.m, scale)];
   else {
     let c = Math.max(VOX, Math.max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2]) / MAX_CELLS);
     for (let tries = 0; tries < 4; tries++, c *= 1.5) {
@@ -169,6 +170,23 @@ export function modelColliders(id, scale, mode) {
   }
   r.cols.set(key, out);
   return out;
+}
+
+// 'trunk' (trees from the foliage brush): a thin post where the model meets the ground, like the built-in trees' trunk
+// box, so the canopy neither blocks you nor stops bullets. Centred on the vertices in the bottom 12% of the model.
+function trunkBox(m, scale) {
+  const [bx0, by0, bz0, bx1, by1, bz1] = m.bb.map((v) => v * scale);
+  const lim = by0 + (by1 - by0) * 0.12;
+  let sx = 0, sz = 0, n = 0;
+  for (const p of m.parts) {
+    const q = view(aligned(fromB64(p.p)), Uint16Array);
+    for (let v = 0; v < q.length; v += 3) {
+      if (by0 + q[v + 1] * (by1 - by0) / 65535 > lim) continue;
+      sx += bx0 + q[v] * (bx1 - bx0) / 65535; sz += bz0 + q[v + 2] * (bz1 - bz0) / 65535; n++;
+    }
+  }
+  const cx = n ? sx / n : (bx0 + bx1) / 2, cz = n ? sz / n : (bz0 + bz1) / 2, w = Math.min(0.45, Math.max(0.25, 0.3 * scale));
+  return [cx - w / 2, by0, cz - w / 2, cx + w / 2, by0 + (by1 - by0) * 0.85, cz + w / 2];
 }
 
 function voxelize(m, scale, c) {

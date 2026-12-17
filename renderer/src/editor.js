@@ -62,7 +62,36 @@ const PLANT_KINDS = { grass: ['grass'], bush: ['bush'], tree: ['tree'], mix: ['g
 const MIX_WEIGHT = { grass: 0.75, bush: 0.15, tree: 0.1 };
 const spacingOf = (kind, S) => (kind === 'grass' ? Math.max(0.45, 1.6 / Math.sqrt(S)) : kind === 'bush' ? Math.max(1.6, 6 / Math.sqrt(S)) : Math.max(3.5, 12 / Math.sqrt(S)));
 const MAX_SLOPE = { grass: 1.4, bush: 0.9, tree: 0.9 };
-const TREE_STYLE_LABEL = { auto: 'Auto (suits the ground)', birch: 'Birch (autumn)', pine: 'Pine', snowpine: 'Pine, snow-capped', jungle: 'Jungle' };
+// Looks: the built-in procedural trees / bushes ('classic', always there) and the model library's (assetlib.js keys;
+// they're placed as 'model' pieces, trees with a trunk-only collision, bushes with none). Auto picks a mix that suits
+// the ground under each plant.
+const TREE_STYLE_LABEL = { auto: 'Auto (suits the ground)', leafy: 'Leafy (oak, birch, poplar…)', conifer: 'Pine and fir', autumn: 'Autumn', palm: 'Palms', dead: 'Dead and bare', snowy: 'Snowy firs', classic: 'Classic only (suits the ground)', birch: 'Classic birch (autumn)', pine: 'Classic pine', snowpine: 'Classic pine, snow-capped', jungle: 'Classic jungle' };
+const BUSH_STYLE_LABEL = { auto: 'Auto (suits the ground)', shrub: 'Shrubs', fern: 'Ferns and jungle plants', desert: 'Desert scrub and cacti', flowers: 'Flowers and tall grass', classic: 'Classic only' };
+const LIB_TREES = {
+  leafy: ['tree_oak', 'tree_broadleaf', 'tree_leafy', 'tree_round', 'tree_bushy', 'tree_birch', 'tree_poplar', 'tree_crooked'],
+  conifer: ['tree_pine', 'tree_pine_round', 'tree_pine_tall', 'tree_pine_small', 'tree_fir', 'tree_cone', 'tree_conifer_dark', 'tree_cypress'],
+  autumn: ['tree_autumn_maple', 'tree_oak_autumn', 'tree_birch_autumn'],
+  palm: ['tree_palm', 'tree_palm_bent', 'tree_palm_tall'],
+  dead: ['tree_dead', 'tree_dead_tall', 'tree_dead_snag', 'tree_pine_crooked'],
+  snowy: ['tree_fir_snowy'],
+  savanna: ['tree_flat_top', 'tree_dead_snag'],
+};
+const LIB_BUSHES = {
+  shrub: ['bush_round', 'bush_wide', 'bush_pointy', 'bush_large', 'bush_dense'],
+  fern: ['fern', 'fern_large', 'palm_shrub'],
+  desert: ['bush_dry', 'bush_dry', 'grass_dry', 'cactus_short', 'cactus_tall', 'cactus_saguaro'],
+  flowers: ['flowers_purple', 'flowers_red', 'flowers_yellow', 'grass_tall', 'mushrooms_red', 'mushrooms_tan'],
+};
+// Auto, per ground: entries 'c:<classic style>' or a library set; repeats weight them
+const AUTO_TREES = {
+  snow: ['c:snowpine', 'c:snowpine', 'snowy'], jungle: ['c:jungle', 'palm', 'leafy'], sand: ['palm', 'palm', 'savanna'],
+  grass: ['c:birch', 'c:pine', 'leafy', 'leafy', 'conifer', 'autumn'], rocky: ['c:pine', 'conifer', 'conifer', 'dead'],
+};
+const AUTO_BUSHES = {
+  snow: ['c', 'c', 'shrub'], jungle: ['fern', 'fern', 'shrub', 'c'], sand: ['desert'],
+  grass: ['c', 'shrub', 'shrub', 'flowers'], rocky: ['c', 'shrub', 'desert'],
+};
+const pickOne = (a) => a[Math.floor(Math.random() * a.length)];
 const FOL_CELL = 4;                              // spatial hash cell for the spacing checks
 // pieces that follow the ground while it is sculpted under them (if they rest on it); big structures stay put
 const FOLLOWS = new Set(['barrel', 'crate', 'sandbags', 'barrier', 'container', 'car', 'tank', 'boulder', 'tree', 'bush', 'lamp', 'sign', 'spawn', 'dummy']);
@@ -124,7 +153,7 @@ const CHOICE_LABEL = {
   style: { birch: 'Birch (autumn)', pine: 'Pine', snowpine: 'Pine, snow-capped', jungle: 'Jungle' },
   tint: { sea: 'Sea (blue-grey)', swamp: 'Swamp (green)', murky: 'Murky (brown)' },
   carModel: { auto: 'Any (picked by position)', ...CAR_LABEL },
-  collide: { shape: 'Its shape (walls, floors, roofs)', box: 'A box round it', none: 'None (decoration)' },
+  collide: { shape: 'Its shape (walls, floors, roofs)', box: 'A box round it', none: 'None (decoration)', trunk: 'Its trunk only (trees)' },
 };
 const FIELD_LABEL = { w: 'Width', h: 'Height', d: 'Depth', floors: 'Floors', stack: 'Stack', scale: 'Scale' };
 const fieldLabel = (o, key) => ({
@@ -228,7 +257,7 @@ export class Editor {
 
     this.cam = { target: new THREE.Vector3(), yaw: 0.6, pitch: 0.75, dist: 70 };
     this.tool = 'select';
-    this.brush = { radius: 5, strength: 3, kind: 2, flatH: 0, flatFrom: 'start', plant: 'mix', treeStyle: 'auto' };
+    this.brush = { radius: 5, strength: 3, kind: 2, flatH: 0, flatFrom: 'start', plant: 'mix', treeStyle: 'auto', bushStyle: 'auto' };
     this.grassView = null;         // the level's grass tufts (one InstancedMesh)
     this.fol = null;               // foliage spacing index + blockers, built at a foliage stroke's start
     this.paintSurface = null;      // surface picked in the palette: used by the next shapes placed
@@ -534,7 +563,7 @@ export class Editor {
   restingObjects() {
     const out = new Map();
     for (const o of this.level.objects) {
-      if (!FOLLOWS.has(o.type)) continue;
+      if (!FOLLOWS.has(o.type) && !this.folKindOf(o)) continue;
       const c = this.terrainY(o.x, o.z), s = this.groundY(o.x, o.z);
       const dc = c === null ? Infinity : Math.abs(o.y - c), ds = s === null ? Infinity : Math.abs(o.y - s);
       if (Math.min(dc, ds) > REST_TOL) continue;
@@ -822,6 +851,7 @@ export class Editor {
           <div class="ed-flat ed-note">Alt-click the ground to pick its height.</div>
           <div class="ed-foliage ed-seg">${Object.entries(PLANTS).map(([k, l]) => `<button data-plant="${k}">${l}</button>`).join('')}</div>
           <label class="ed-range ed-foliage ed-treestyle">Trees <select id="ed-treestyle">${Object.entries(TREE_STYLE_LABEL).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+          <label class="ed-range ed-foliage ed-bushstyle">Bushes <select id="ed-bushstyle">${Object.entries(BUSH_STYLE_LABEL).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
           <div class="ed-foliage ed-note">Grass follows the ground and can only be painted or cleared. Bushes and trees are ordinary pieces you can select, move or delete.</div>
           <div class="ed-kinds">${KINDS.map((k, i) => `<button data-kind="${i}" title="${KIND_LABEL[k]}"><i style="background:${KIND_SWATCH[i]}"></i>${KIND_LABEL[k]}</button>`).join('')}</div>
           <div class="ed-note ed-keys"><kbd>Ctrl</kbd>+wheel or <kbd>[</kbd><kbd>]</kbd> size · <kbd>Shift</kbd>+wheel or <kbd>-</kbd><kbd>=</kbd> strength · <kbd>Ctrl Z</kbd> undoes a stroke</div>
@@ -849,6 +879,8 @@ export class Editor {
     tools.querySelectorAll('[data-plant]').forEach((b) => { b.onclick = () => { this.brush.plant = b.dataset.plant; this.refreshTools(); }; });
     $('ed-treestyle').value = this.brush.treeStyle;
     $('ed-treestyle').onchange = () => { this.brush.treeStyle = $('ed-treestyle').value; };
+    $('ed-bushstyle').value = this.brush.bushStyle;
+    $('ed-bushstyle').onchange = () => { this.brush.bushStyle = $('ed-bushstyle').value; };
     tools.querySelectorAll('[data-surf]').forEach((b) => { b.onclick = () => this.pickSurface(b.dataset.surf); });
     $('ed-browse').onclick = () => this.assets.show();
     const rng = (id, key, fmt) => {
@@ -937,6 +969,13 @@ export class Editor {
       list.push(e);
       TOOL_BY_ID['a-' + a.key] = { id: 'a-' + a.key, label: a.name, place: 'model', def: { model: id, collide: e.collide } };
     }
+    // the foliage brush's library plants: key -> model id, and which model ids count as trees / bushes (so the brush
+    // spaces, clears and keeps them on the ground like its classic ones, however they were placed)
+    this.libByKey = new Map(list.map((e) => [e.key, e.id]));
+    this.folModelKind = new Map();
+    for (const [sets, kind, dir] of [[LIB_TREES, 'tree', 'trees/'], [LIB_BUSHES, 'bush', 'plants/']]) {
+      for (const keys of Object.values(sets)) for (const k of keys) { const id = this.libByKey.get(dir + k); if (id) this.folModelKind.set(id, kind); }
+    }
     list.sort((x, y) => (cats.indexOf(x.cat) - cats.indexOf(y.cat)) || 0);
     this.assetLib = list;
     this.assetIds = new Set(list.map((e) => e.id));
@@ -951,7 +990,7 @@ export class Editor {
     }
     for (const e of this.myModels()) out.push({ id: 'm-' + e.id, name: e.name, group: 'My models', src: e.lib ? 'Imported' : 'In this level only (import it again to keep it in My models)', removable: e.lib });
     for (const e of this.assetLib) {
-      out.push({ id: 'a-' + e.key, name: e.name, group: e.cat, tags: e.tags, src: e.src, note: `Collision: ${{ shape: 'its shape', box: 'its box', none: 'none (decoration)' }[e.collide] || e.collide}. Change it, or the size, in its properties once placed.` });
+      out.push({ id: 'a-' + e.key, name: e.name, group: e.cat, tags: e.tags, src: e.src, note: `Collision: ${{ shape: 'its shape', box: 'its box', none: 'none (decoration)', trunk: 'its trunk' }[e.collide] || e.collide}. Change it, or the size, in its properties once placed.` });
     }
     return out;
   }
@@ -1084,6 +1123,7 @@ export class Editor {
     document.querySelectorAll('#ed-tools [data-plant]').forEach((b) => b.classList.toggle('active', b.dataset.plant === this.brush.plant));
     document.querySelectorAll('#ed-brush .ed-foliage').forEach((e) => e.classList.toggle('hidden', this.tool !== 'foliage'));
     document.querySelector('#ed-brush .ed-treestyle').classList.toggle('hidden', this.tool !== 'foliage' || !PLANT_KINDS[this.brush.plant].includes('tree'));
+    document.querySelector('#ed-brush .ed-bushstyle').classList.toggle('hidden', this.tool !== 'foliage' || !PLANT_KINDS[this.brush.plant].includes('bush'));
   }
 
   refreshProps() {
@@ -2205,7 +2245,8 @@ export class Editor {
     const F = { grass: new Map(), bush: new Map(), tree: new Map(), blockers: [] };
     for (const g of this.level.grass) this.folAdd(F, 'grass', g.x, g.z, g);
     for (const o of this.level.objects) {
-      if (o.type === 'bush' || o.type === 'tree') { this.folAdd(F, o.type, o.x, o.z, o); continue; }
+      const fk = this.folKindOf(o);
+      if (fk) { this.folAdd(F, fk, o.x, o.z, o); continue; }
       if (o.type === 'iwall' || !o._view) continue;
       const b = new THREE.Box3().setFromObject(o._view);
       if (!b.isEmpty()) F.blockers.push(b);
@@ -2227,13 +2268,40 @@ export class Editor {
     }
     return false;
   }
-  treeStyleAt(x, z) {
-    if (this.brush.treeStyle !== 'auto') return this.brush.treeStyle;
+  // 'tree' / 'bush' for the foliage brush's plants (classic pieces, and library models that are trees or bushes)
+  folKindOf(o) {
+    if (o.type === 'tree' || o.type === 'bush') return o.type;
+    return o.type === 'model' ? this.folModelKind?.get(o.model) || null : null;
+  }
+  // the ground under x, z as Auto sees it
+  groundClass(x, z) {
     const kind = KINDS[this.kindAt(x, z)], env = this.level.env;
-    if (env === 'snow' || kind === 'snow' || kind === 'ice') return 'snowpine';
+    if (env === 'snow' || kind === 'snow' || kind === 'ice') return 'snow';
     if (env === 'jungle' || kind === 'jungle' || kind === 'mud') return 'jungle';
-    if (kind === 'grass') return Math.random() < 0.5 ? 'birch' : 'pine';
-    return 'pine';
+    if (kind === 'sand') return 'sand';
+    return kind === 'grass' ? 'grass' : 'rocky';
+  }
+  treeStyleAt(x, z) {
+    if (this.brush.treeStyle !== 'auto' && this.brush.treeStyle !== 'classic') return this.brush.treeStyle;
+    const g = this.groundClass(x, z);
+    return g === 'snow' ? 'snowpine' : g === 'jungle' ? 'jungle' : g === 'grass' && Math.random() < 0.5 ? 'birch' : 'pine';
+  }
+  // what the brush plants at x, z: { style } for a classic tree / bush ('' for a bush), or { model } (a library id)
+  plantAt(kind, x, z) {
+    const st = kind === 'tree' ? this.brush.treeStyle : this.brush.bushStyle;
+    const sets = kind === 'tree' ? LIB_TREES : LIB_BUSHES, dir = kind === 'tree' ? 'trees/' : 'plants/';
+    const classic = () => ({ style: kind === 'tree' ? this.treeStyleAt(x, z) : '' });
+    let set = st;
+    if (st === 'classic' || TREE_STYLE_LABEL[st]?.startsWith('Classic')) return classic();
+    if (st === 'auto') {
+      const pick = pickOne((kind === 'tree' ? AUTO_TREES : AUTO_BUSHES)[this.groundClass(x, z)]);
+      if (pick === 'c') return classic();
+      if (pick.startsWith('c:')) return { style: pick.slice(2) };
+      set = pick;
+    }
+    const key = pickOne(sets[set] || []), id = this.libByKey?.get(dir + key);
+    // library trees and cacti collide as a trunk (like the classic trees); other bushes, ferns and flowers not at all
+    return id ? { model: id, collide: kind === 'tree' || key.startsWith('cactus') ? 'trunk' : 'none' } : classic();             // (the library loads in the background: classic until it has)
   }
 
   paintFoliage(cx, cz, erase, dt) {
@@ -2246,7 +2314,7 @@ export class Editor {
         L.grass = L.grass.filter((g) => (g.x - cx) ** 2 + (g.z - cz) ** 2 > R * R);
         if (L.grass.length !== n) { this.grassDirty = true; this.fol = null; }
       }
-      for (const o of L.objects.filter((o) => kinds.includes(o.type) && (o.x - cx) ** 2 + (o.z - cz) ** 2 <= R * R)) { this.removeObject(o); this.fol = null; }
+      for (const o of L.objects.filter((o) => kinds.includes(this.folKindOf(o)) && (o.x - cx) ** 2 + (o.z - cz) ** 2 <= R * R)) { this.removeObject(o); this.fol = null; }
     } else {
       const F = this.fol ||= this.foliageIndex();
       const [hw, hd] = [L.w / 2 + (L.bg ? L.bg.mx : 0) - 0.3, L.d / 2 + (L.bg ? L.bg.mz : 0) - 0.3];
@@ -2279,10 +2347,13 @@ export class Editor {
           this.grassDirty = true;
         } else {
           if (L.objects.length >= MAX_OBJECTS) { this.toast(`The object limit (${MAX_OBJECTS}) is reached`, true); this.folAcc = 0; break; }
-          const o = sanitizeObject(kind === 'tree'
-            ? { type: 'tree', x, y: y - 0.1, z, rot: 0, h: 6 + Math.random() * 4, style: this.treeStyleAt(x, z), seed: Math.floor(Math.random() * 1e6) }
-            : { type: 'bush', x, y: y - 0.05, z, rot: 0, w: 0.8 + Math.random() * 0.6, seed: Math.floor(Math.random() * 1e6) }, L);
-          if (!o) continue;
+          const p = this.plantAt(kind, x, z);
+          const o = sanitizeObject(p.model
+            ? { type: 'model', model: p.model, x, y: y - (kind === 'tree' ? 0.15 : 0.05), z, rot: Math.floor(Math.random() * 360), scale: Math.round((kind === 'tree' ? 0.8 + Math.random() * 0.45 : 0.8 + Math.random() * 0.4) * 100) / 100, collide: p.collide }
+            : kind === 'tree'
+              ? { type: 'tree', x, y: y - 0.1, z, rot: 0, h: 6 + Math.random() * 4, style: p.style, seed: Math.floor(Math.random() * 1e6) }
+              : { type: 'bush', x, y: y - 0.05, z, rot: 0, w: 0.8 + Math.random() * 0.6, seed: Math.floor(Math.random() * 1e6) }, L);
+          if (!o || !this.adoptModel(o)) { if (o?.type === 'model') { this.folAcc = 0; break; } continue; }
           L.objects.push(o); this.buildObjectView(o); this.folAdd(F, kind, o.x, o.z, o);
         }
       }

@@ -101,8 +101,9 @@ export const OBJ_TYPES = {
   spawn: { label: 'Spawn', fields: {}, team: true },
   dummy: { label: 'Target dummy', fields: {} },
   iwall: { label: 'Invisible wall', fields: { w: [0.1, 384], h: [0.5, 80], d: [0.1, 384] }, flags: ['solid'] },
-  // an imported model (o.model = its id in L.models); collide: 'shape' (its surfaces), 'box' (its bounds) or 'none'
-  model: { label: 'Model', fields: { scale: [0.02, 50] }, choice: { collide: ['shape', 'box', 'none'] } },
+  // an imported model (o.model = its id in L.models); collide: 'shape' (its surfaces), 'box' (its bounds), 'none' or
+  // 'trunk' (a thin post at its foot: library trees painted with the foliage brush)
+  model: { label: 'Model', fields: { scale: [0.02, 50] }, choice: { collide: ['shape', 'box', 'none', 'trunk'] } },
 };
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -320,8 +321,11 @@ function decodeGrass(str, L) {
   return out;
 }
 
-// Trees are a group of ~9 meshes each: merge every tree mesh in `roots` (direct children of `parent`) into one mesh
-// per material, so a painted forest costs a handful of draw calls. Collision boxes are separate and untouched.
+// Trees are a group of ~9 meshes each (library models one or two): merge every mesh in `roots` (direct children of
+// `parent`) into one mesh per material, so a painted forest costs a handful of draw calls. Collision boxes are separate
+// and untouched. Keeps position, normal, uv and colour (read through the attribute, so packed model data works).
+const MERGE_ATTRS = [['position', 3], ['normal', 3], ['uv', 2], ['color', 3]];
+const MERGE_MODEL_TRIS = 5000;                   // models up to this size are merged too (trees, bushes, props)
 function mergeStatic(parent, roots) {
   if (roots.length < 2) return;
   const byMat = new Map();
@@ -331,26 +335,32 @@ function mergeStatic(parent, roots) {
       const M = new THREE.Matrix4();
       for (let n = c; n && n !== parent; n = n.parent) { n.updateMatrix(); M.premultiply(n.matrix); }
       const g = c.geometry.index ? c.geometry.toNonIndexed() : c.geometry.clone();
+      // packed (normalised integer) attributes to floats first, or the transform would be rounded back into them
+      for (const [name] of MERGE_ATTRS) {
+        const a = g.attributes[name];
+        if (!a || a.array instanceof Float32Array) continue;
+        const f = new Float32Array(a.count * a.itemSize);
+        for (let v = 0; v < a.count; v++) for (let e = 0; e < a.itemSize; e++) f[v * a.itemSize + e] = a.getComponent(v, e);
+        g.setAttribute(name, new THREE.BufferAttribute(f, a.itemSize));
+      }
       g.applyMatrix4(M);
       if (!byMat.has(c.material)) byMat.set(c.material, []);
       byMat.get(c.material).push(g);
-      c.geometry.dispose();
+      if (!c.userData.shared) c.geometry.dispose();          // (model meshes share their geometry: leave it)
     });
     parent.remove(r);
   }
   for (const [mat, geos] of byMat) {
     const total = geos.reduce((n, g) => n + g.attributes.position.count, 0);
-    const pos = new Float32Array(total * 3), nrm = new Float32Array(total * 3);
-    let o = 0;
-    for (const g of geos) {
-      pos.set(g.attributes.position.array, o * 3);
-      if (g.attributes.normal) nrm.set(g.attributes.normal.array, o * 3);
-      o += g.attributes.position.count;
-      g.dispose();
-    }
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    for (const [name, size] of MERGE_ATTRS) {
+      if (!geos.every((g) => g.attributes[name])) continue;
+      const arr = new Float32Array(total * size);
+      let o = 0;
+      for (const g of geos) { arr.set(g.attributes[name].array, o * size); o += g.attributes.position.count; }
+      geo.setAttribute(name, new THREE.BufferAttribute(arr, size));
+    }
+    for (const g of geos) g.dispose();
     const m = new THREE.Mesh(geo, mat);
     m.castShadow = true; m.receiveShadow = true;
     parent.add(m);
@@ -959,7 +969,7 @@ export function buildLevel(world, L) {
   for (const o of L.objects) {
     const n0 = world.group.children.length;
     const info = placeObject(world, o, { lampBudget });
-    if (o.type === 'tree') trees.push(...world.group.children.slice(n0));
+    if (o.type === 'tree' || (o.type === 'model' && L.models?.[o.model] && modelTris(L.models[o.model]) <= MERGE_MODEL_TRIS)) trees.push(...world.group.children.slice(n0));
     if (info?.spawn) spawns[info.spawn.team].push(info.spawn);
     if (info?.dummy) dummies.push(info.dummy);
   }
