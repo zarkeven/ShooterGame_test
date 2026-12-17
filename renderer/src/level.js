@@ -662,9 +662,10 @@ const r2 = (v) => Math.round(v * 100) / 100;
 // the classic layout as a design (what the designer starts from): a door or window in the middle of the ground floor and
 // windows near the ends, three windows a floor above
 export function defaultDesign(o) {
-  const win = (p) => ({ p, w: 1.4, b: 1, t: 2.1 }), door = { p: 0.5, w: 1.8, b: 0, t: 2.3 };
+  // (a fresh object per opening: sides sharing one door would all move when one is dragged)
+  const win = (p) => ({ p, w: 1.4, b: 1, t: 2.1 }), door = () => ({ p: 0.5, w: 1.8, b: 0, t: 2.3 });
   const s = {};
-  for (const k of DESIGN_SIDES) s[k] = [[String(o.doors ?? '').includes(k) ? door : win(0.5), win(0.18), win(0.82)], [win(0.25), win(0.5), win(0.75)]];
+  for (const k of DESIGN_SIDES) s[k] = [[String(o.doors ?? '').includes(k) ? door() : win(0.5), win(0.18), win(0.82)], [win(0.25), win(0.5), win(0.75)]];
   return { fh: 3.2, s };
 }
 // Building codes: everything about a building but where it stands, as text to copy into another building or send to

@@ -1268,14 +1268,16 @@ export class Editor {
     d.classList.add('dock');
     const num = (v, a, b) => Math.max(a, Math.min(b, v));
     const plan = () => st.side === 'plan';
-    // interior walls of a floor (floors past the end repeat the last one); ownIw gives this floor its own copy first
+    // Floors past the end of a list repeat its last one. Before any edit every floor up to the top gets its own copy
+    // of what it shows, so changing one floor never moves the ones above it (issue #6); "Same on all floors above"
+    // is the way to copy a floor upwards.
+    const spread = (fl) => { while (fl.length < Math.max(o.floors, st.floor + 1)) fl.push(JSON.parse(JSON.stringify(fl[fl.length - 1]))); return fl; };
+    // interior walls of a floor; ownIw gives every floor its own copy first
     const iwFloors = () => o.design.iw || [[]];
     const iwOf = (f = st.floor) => { const fl = iwFloors(); return fl[Math.min(f, fl.length - 1)]; };
     const ownIw = () => {
       if (!o.design.iw) o.design.iw = [[]];
-      const fl = o.design.iw;
-      while (fl.length <= st.floor) fl.push(JSON.parse(JSON.stringify(fl[fl.length - 1])));
-      return fl[st.floor];
+      return spread(o.design.iw)[st.floor];
     };
     const wallOf = () => (plan() && st.wall >= 0 ? iwOf()[st.wall] || null : null);
     const wallLen = (q) => Math.abs(q.x2 - q.x1) * o.w + Math.abs(q.z2 - q.z1) * o.d;     // metres
@@ -1283,11 +1285,51 @@ export class Editor {
     const floorsOf = () => (plan() ? iwFloors() : o.design.s[st.side]);
     const listOf = (f = st.floor) => { if (plan()) return wallOf()?.ops || []; const fl = floorsOf(); return fl[Math.min(f, fl.length - 1)]; };
     const maxOps = () => (plan() ? DESIGN_LIMITS.iwOps : DESIGN_LIMITS.ops);
-    // editing a floor that repeats a lower one gives it (and the floors between) their own copy first
+    // the list being edited (every floor gets its own copy first, see spread)
     const own = () => {
       if (plan()) return ownIw()[st.wall].ops;
-      const fl = floorsOf(); while (fl.length <= st.floor) fl.push(JSON.parse(JSON.stringify(fl[fl.length - 1]))); return fl[st.floor];
+      return spread(floorsOf())[st.floor];
     };
+    // Openings on one wall may not overlap or stack (issue #8): world.wall cuts them out one after another, so two
+    // over each other make a broken wall. Each keeps GAP of wall to its neighbours and stays END clear of the wall's
+    // ends (outside walls: past the 0.3 m corner, as the kit clamps them).
+    const GAP = 0.1, endOf = () => (plan() ? 0.05 : 0.35);
+    // the nearest centre to x (metres along the wall) where an opening w wide fits among the others in list (skip: its
+    // own index), or null if there is no room for it
+    const fitAt = (list, skip, w, x, len = lenOf(), end = endOf()) => {
+      const lo = end + w / 2, hi = len - end - w / 2;
+      const blocked = list.filter((_, i) => i !== skip).map((p) => [p.p * len - p.w / 2 - GAP - w / 2, p.p * len + p.w / 2 + GAP + w / 2]).sort((a, b) => a[0] - b[0]);
+      const free = []; let c = lo;
+      for (const [a, b] of blocked) { if (a > c - 1e-6) free.push([c, Math.min(a, hi)]); c = Math.max(c, b); }
+      free.push([c, hi]);
+      let best = null;
+      for (const [a, b] of free) {
+        if (b < a - 1e-6) continue;
+        const v = num(x, a, Math.max(a, b));
+        if (best === null || Math.abs(v - x) < Math.abs(best - x)) best = v;
+      }
+      return best;
+    };
+    // the indices of openings that overlap one kept before them (doors first): the kit leaves those out
+    const clashes = (list, len = lenOf()) => {
+      const kept = [], out = new Set();
+      for (const i of list.map((_, i) => i).sort((a, b) => (list[b].b < 0.05) - (list[a].b < 0.05))) {
+        const p = list[i];
+        if (kept.some((k) => Math.abs(k.p - p.p) * len < (k.w + p.w) / 2 - 1e-3)) out.add(i); else kept.push(p);
+      }
+      return out;
+    };
+    // a copy of list with only the openings that fit (doors first, then windows in order; ones that don't fit where
+    // they are move to the nearest room)
+    const fitted = (list, len = lenOf(), end = endOf()) => {
+      const out = [];
+      for (const p of [...list.filter((q) => q.b < 0.05), ...list.filter((q) => q.b >= 0.05)]) {
+        const x = fitAt(out, -1, p.w, p.p * len, len, end);
+        if (x !== null) out.push({ ...p, p: Math.round(x / len * 1000) / 1000 });
+      }
+      return out;
+    };
+    const noRoom = () => this.toast('No room for that on this wall', true);
     // a second press on the same thing soon after the first (the designer redraws itself on a press, so the browser's
     // own dblclick, which needs both clicks on one element, never fires)
     let lastTap = null;
@@ -1447,15 +1489,16 @@ export class Editor {
       const wq = wallOf(), showElev = !plan() || wq;
       let elev = '';
       if (showElev) {
-        const W = 480, sc = W / len, H = Math.max(60, Math.min(200, fh * sc)), scY = H / fh;
+        const W = 480, sc = W / len, H = Math.max(60, Math.min(200, fh * sc)), scY = H / fh, bad = clashes(list, len);
         const rects = list.map((p, i) => {
           const x = (p.p * len - p.w / 2) * sc, y = H - p.t * scY, w = p.w * sc, h = (p.t - p.b) * scY;
-          return `<rect data-op="${i}" x="${x}" y="${y}" width="${w}" height="${h}" class="${p.b < 0.05 ? 'door' : 'win'}${i === st.sel ? ' sel' : ''}"/>`;
+          return `<rect data-op="${i}" x="${x}" y="${y}" width="${w}" height="${h}" class="${p.b < 0.05 ? 'door' : 'win'}${bad.has(i) ? ' clash' : ''}${i === st.sel ? ' sel' : ''}"/>`;
         }).join('');
+        const clashNote = bad.size ? `<div class="ed-note"><span class="warn">Red: overlaps another opening and is left out of the building. Move it, or press Tidy up.</span> <button id="bd-tidy">Tidy up</button></div>` : '';
         const wins = list.filter((p) => p.b >= 0.05).length;
         const doorOff = !plan() && st.floor;
         elev = `<svg id="bd-wall" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect class="wall" x="0" y="0" width="${W}" height="${H}"/>${rects}</svg>
-          <div class="ed-row">
+          ${clashNote}<div class="ed-row">
             <label class="ed-num">Windows<input type="number" id="bd-count" min="0" max="${maxOps()}" step="1" value="${wins}" title="Sets this many windows, evenly spaced (doors stay)"></label>
             <button id="bd-addwin">Add window</button><button id="bd-adddoor"${doorOff ? ' disabled title="Doors are on the ground floor"' : ''}>${plan() ? 'Add doorway' : 'Add door'}</button><button id="bd-even" title="Spreads the windows evenly along the wall (doors stay)">Space evenly</button>
           </div>
@@ -1585,7 +1628,9 @@ export class Editor {
         const w = Math.min(1.4, len - 0.2);
         if (w < 0.6) { this.toast('That wall is too short for a doorway', true); render(); return; }
         const p = across(q) ? (fx - q.x1) / (q.x2 - q.x1) : (fz - q.z1) / (q.z2 - q.z1);
-        q.ops.push({ p: num(p, (w / 2 + 0.05) / len, 1 - (w / 2 + 0.05) / len), w, b: 0, t: Math.min(2.2, o.design.fh - 0.2) });
+        const x = fitAt(q.ops, -1, w, p * len, len, 0.05);
+        if (x === null) { noRoom(); render(); return; }
+        q.ops.push({ p: x / len, w, b: 0, t: Math.min(2.2, o.design.fh - 0.2) });
         st.sel = q.ops.length - 1; apply();
       };
       $('bd-delwall') && ($('bd-delwall').onclick = () => { ownIw().splice(st.wall, 1); st.wall = -1; st.sel = -1; apply(); });
@@ -1609,42 +1654,60 @@ export class Editor {
         svg.onpointermove = (m) => {
           moved = true;
           const dx = (m.clientX - x0) / sc, dy = (y0 - m.clientY) / scY;
-          const half = q.w / 2 / len;
-          q.p = num(Math.round((p0 + dx / len) * len * 10) / 10 / len, half, 1 - half);
+          // along the wall in 0.1 m steps, hopping over the other openings rather than onto them
+          const x = fitAt(list, st.sel, q.w, Math.round((p0 * len + dx) * 10) / 10);
+          if (x !== null) q.p = x / len;
           if (q.b >= 0.05) { const h = t0 - b0, b = num(Math.round((b0 + dy) * 20) / 20, 0.05, fh - 0.1 - h); q.b = r2(b); q.t = r2(b + h); }
           const el = svg.querySelector(`[data-op="${st.sel}"]`);
           el.setAttribute('x', (q.p * len - q.w / 2) * sc); el.setAttribute('y', H - q.t * scY);
         };
         svg.onpointerup = () => { svg.onpointermove = svg.onpointerup = null; if (moved) apply(); else render(); };
       };
-      const addWindow = (e) => {
-        const list = own(); if (list.length >= maxOps()) { render(); return; }
-        const p = num((e.clientX - R().left) / sc / len, 0.7 / len, 1 - 0.7 / len);
-        list.push({ p, w: 1.4, b: 1, t: Math.min(2.1, fh - 0.2) }); st.sel = list.length - 1; apply();
+      // a new opening as near x (metres along the wall) as there is room for it
+      const addAt = (op, x) => {
+        const list = own(); if (list.length >= maxOps()) { this.toast(`A wall can have ${maxOps()} openings`, true); render(); return; }
+        const at = fitAt(list, -1, op.w, x);
+        if (at === null) { noRoom(); render(); return; }
+        list.push({ ...op, p: at / len }); st.sel = list.length - 1; apply();
       };
+      const winW = Math.max(0.5, Math.min(1.4, len - 2 * endOf() - 0.1)), doorW = Math.max(0.6, Math.min(plan() ? 1.4 : 1.8, len - 2 * endOf() - 0.1));
+      const addWindow = (e) => addAt({ w: winW, b: 1, t: Math.min(2.1, fh - 0.2) }, (e.clientX - R().left) / sc);
       $('bd-count').onchange = () => {
         const list = own(), n = num(Math.round(+$('bd-count').value || 0), 0, maxOps() - list.filter((p) => p.b < 0.05).length);
         const doors = list.filter((p) => p.b < 0.05), wins = list.filter((p) => p.b >= 0.05);
         const like = wins[0] || { w: 1.4, b: 1, t: Math.min(2.1, fh - 0.2) };
         while (wins.length > n) wins.pop();
         while (wins.length < n) wins.push({ ...like });
-        list.length = 0; list.push(...doors, ...wins); evenly(list); st.sel = -1; apply();
+        // as many as fit between the doors without touching
+        const crowded = () => list.some((p, i) => { const x = fitAt(list, i, p.w, p.p * len); return x === null || Math.abs(x - p.p * len) > 1e-3; });
+        list.length = 0; list.push(...doors, ...wins); evenly(list);
+        let dropped = 0;
+        while (list.some((p) => p.b >= 0.05) && crowded()) { list.splice(list.findLastIndex((p) => p.b >= 0.05), 1); evenly(list); dropped++; }
+        if (dropped) this.toast(`Room for ${n - dropped} window${n - dropped === 1 ? '' : 's'} on this wall`, true);
+        st.sel = -1; apply();
       };
-      $('bd-addwin').onclick = () => { const list = own(); if (list.length < maxOps()) { list.push({ p: 0.5, w: Math.min(1.4, len - 0.4), b: 1, t: Math.min(2.1, fh - 0.2) }); st.sel = list.length - 1; apply(); } };
+      $('bd-addwin').onclick = () => addAt({ w: winW, b: 1, t: Math.min(2.1, fh - 0.2) }, len / 2);
       $('bd-adddoor').onclick = () => {
         if (!plan() && st.floor) return;
-        const list = own(); if (list.length >= maxOps()) return;
-        list.push({ p: 0.5, w: Math.min(plan() ? 1.4 : 1.8, len - 0.2), b: 0, t: Math.min(plan() ? 2.2 : 2.3, fh - 0.2) }); st.sel = list.length - 1; apply();
+        addAt({ w: doorW, b: 0, t: Math.min(plan() ? 2.2 : 2.3, fh - 0.2) }, len / 2);
       };
       $('bd-even').onclick = () => { evenly(own()); apply(); };
       $('bd-del') && ($('bd-del').onclick = () => { own().splice(st.sel, 1); st.sel = -1; apply(); });
+      $('bd-tidy') && ($('bd-tidy').onclick = () => {
+        const list = own(), before = list.length, kept = fitted(list);
+        list.length = 0; list.push(...kept); st.sel = -1; apply();
+        if (kept.length < before) this.toast(`${before - kept.length} opening${before - kept.length === 1 ? '' : 's'} didn't fit and went`);
+      });
       $('bd').querySelectorAll('[data-f]').forEach((inp) => {
         inp.onchange = () => {
           const q = own()[st.sel], v = +inp.value;
           if (!Number.isFinite(v)) return;
-          if (inp.dataset.f === 'x') q.p = num(v / len, 0, 1);
-          else if (inp.dataset.f === 'w') q.w = v;
-          else if (inp.dataset.f === 'b') { const h = q.t - q.b; q.b = v; if (v >= 0.05) q.t = v + Math.max(0.5, h); }
+          if (inp.dataset.f === 'x' || inp.dataset.f === 'w') {
+            // the nearest place the opening fits at that size; no room keeps it as it was
+            const w = inp.dataset.f === 'w' ? v : q.w, x = fitAt(own(), st.sel, w, inp.dataset.f === 'x' ? v : q.p * len);
+            if (x === null) { noRoom(); render(); return; }
+            q.w = w; q.p = x / len;
+          } else if (inp.dataset.f === 'b') { const h = q.t - q.b; q.b = v; if (v >= 0.05) q.t = v + Math.max(0.5, h); }
           else q.t = v;
           apply();
         };
@@ -1664,8 +1727,8 @@ export class Editor {
         for (const k of DESIGN_SIDES) {
           if (k === st.side) continue;
           const kLen = k === 'f' || k === 'b' ? o.w : o.d;
-          // the same layout, scaled to that side; doors only stay where they fit
-          o.design.s[k] = fl.map((list) => list.filter((p) => p.w < kLen - 0.6).map((p) => ({ ...p, p: num(p.p, (p.w / 2 + 0.1) / kLen, 1 - (p.w / 2 + 0.1) / kLen) })));
+          // the same layout, scaled to that side; openings only stay where they fit
+          o.design.s[k] = fl.map((list) => fitted(list, kLen, 0.35));
         }
         apply(); this.toast('Every side has this layout');
       });

@@ -105,6 +105,15 @@ export function kit(world, s) {
   // inside of the outer walls and is cut where it would cross the stairs (keepOut); a piece keeps the openings that
   // fit in it whole, and pieces under 0.3 m go.
   const IW_T = 0.15;
+  // openings that overlap one already kept are left out (doors first): world.wall cuts them out one after another, so
+  // two over each other would make a broken wall (level editor designs from old saves, codes or a shrunk building)
+  const apart = (ops) => {
+    const kept = [];
+    for (const q of [...ops.filter((o) => !o.bottom), ...ops.filter((o) => o.bottom)]) {
+      if (!kept.some((k) => Math.abs(k.at - q.at) < (k.w + q.w) / 2 - 1e-3)) kept.push(q);
+    }
+    return kept;
+  };
   function innerWalls(a, b, c, d, t, floors, fh, surf, inner) {
     const lo = [a + t, b + t], hi = [c - t, d - t];
     for (let f = 0; f < floors; f++) {
@@ -126,8 +135,9 @@ export function kit(world, s) {
           if (p1 - p0 < 0.3) continue;
           const ops = (q.ops || []).filter((o) => o.m - o.w / 2 >= p0 + 0.05 && o.m + o.w / 2 <= p1 - 0.05)
             .map((o) => ({ at: o.m - p0, w: o.w, bottom: o.b, top: Math.min(o.t, fh - 0.05) }));
-          if (alongX) world.wall(p0, cv, p1, cv, f * fh, fh, IW_T, surf, ops);
-          else world.wall(cv, p0, cv, p1, f * fh, fh, IW_T, surf, ops);
+          const kept = apart(ops);
+          if (alongX) world.wall(p0, cv, p1, cv, f * fh, fh, IW_T, surf, kept);
+          else world.wall(cv, p0, cv, p1, f * fh, fh, IW_T, surf, kept);
         }
       }
     }
@@ -186,7 +196,7 @@ export function kit(world, s) {
         const y = f * fh;
         if (o.openings) {
           // custom: p runs left to right seen from outside (south wall: +x is on the viewer's left, and so on round)
-          const ops = (side, len, atOf) => o.openings(side, f).filter((q) => q.w < len - 0.1).map((q) => ({ at: Math.max(q.w / 2 + 0.05, Math.min(len - q.w / 2 - 0.05, atOf(q.p))), w: q.w, bottom: q.b, top: q.t }));
+          const ops = (side, len, atOf) => apart(o.openings(side, f).filter((q) => q.w < len - 0.1).map((q) => ({ at: Math.max(q.w / 2 + 0.05, Math.min(len - q.w / 2 - 0.05, atOf(q.p))), w: q.w, bottom: q.b, top: q.t })));
           world.wall(a, b + t / 2, c, b + t / 2, y, fh, t, surf, ops('s', w, (p) => w * (1 - p)));
           world.wall(a, d - t / 2, c, d - t / 2, y, fh, t, surf, ops('n', w, (p) => w * p));
           world.wall(a + t / 2, b + t, a + t / 2, d - t, y, fh, t, surf, ops('w', dd - 2 * t, (p) => dd * p - t));
