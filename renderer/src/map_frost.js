@@ -2,6 +2,7 @@
 // symmetric (s = 1 is team 0's west side).
 //
 //   - Rolling snow hills (all walkable) with grey rock outcrops; a frozen lake sunk 0.8 m in the middle.
+//   - Ground: 0.5 m cells, smooth (terrain.js smoothGround); outcrops keep sheer rock faces.
 //   - Station buildings each side: two huts (one two-storey), a radar dome on a platform, fuel tanks, an antenna mast.
 //   - Snow-capped pines, boulders.
 //   Spawns: behind the west huts for team 0 and in the south-west corner; shared spawns at the north-middle ridge.
@@ -10,13 +11,16 @@ import { Terrain, KIND, symNoise, boulder, tree, rand01 } from './terrain.js';
 import { kit, sign } from './map_kit.js';
 
 const W = 75, D = 50, LAKE = 17;
+const smooth01 = (a, b, v) => { const t = Math.max(0, Math.min(1, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+// distance outside the rectangle x1..x2 × z1..z2 (0 inside)
+const outside = (x, z, x1, z1, x2, z2) => Math.hypot(Math.max(x1 - x, 0, x - x2), Math.max(z1 - z, 0, z - z2));
 
 export function buildFrost(world) {
   world.clear();
   world.bounds = { minX: -W, maxX: W, minZ: -D, maxZ: D };
-  const T = new Terrain(-W, -D, W, D, 1);
+  const T = new Terrain(-W, -D, W, D, 0.5);
   T.wallColor = [0x8e, 0x95, 0x9b];                             // grey rock cliffs instead of sandstone
-  // snow hills (gentle: one or two 0.4 m terraces), rock where it's highest
+  // snow hills (gentle, up to ~2.5 m), rock where it's highest
   T.layer((x, z) => {
     const n = symNoise(x * 0.03, z * 0.03, 21, 4);
     const h = Math.max(0, (n - 0.42) * 7);
@@ -25,28 +29,33 @@ export function buildFrost(world) {
   // rock outcrops (cover, ~2-3 m) along each side's approach
   T.layer((x, z) => {
     for (const [cx, cz, r] of [[-38, -8, 3.5], [-22, 24, 3], [-48, 30, 4], [-14, -30, 3.2], [-10, 22, 2.8], [-27, 4, 3], [-6, -21, 2.6], [-44, -22, 3], [-58, 28, 3.2], [-34, 42, 3]]) {
-      if ((x - cx) ** 2 + (z - cz) ** 2 < r * r) return { h: 2.4 + 1.2 * symNoise(x * 0.4, z * 0.4, 23), kind: KIND.rock };
+      const q = Math.hypot(x - cx, z - cz) / (r + 0.6);
+      if (q < 1) return { h: (2.6 + 1.2 * symNoise(x * 0.4, z * 0.4, 23)) * smooth01(0, 0.3, 1 - q), kind: KIND.rock };
     }
     return null;
   });
-  // snowdrift ridges across the middle field (2 m: cover standing, climbable)
-  T.layer((x, z) => {
+  // snowdrift ridges across the middle field (2 m crest: cover standing, climbable), rounded off over 1.4 m
+  T.layer((x, z, k) => {
+    let best = null;
     for (const [x1, z1, x2, z2] of [[-36, 12, -24, 16], [-30, -14, -20, -10], [-44, 0, -40, 8], [-16, 30, -4, 33], [-20, -40, -8, -37], [-52, -14, -46, -8], [-24, 38, -14, 41], [-40, -32, -30, -29], [-12, 8, -6, 12]]) {
-      if (x > x1 && x < x2 && z > z1 && z < z2) return { h: 2.0, kind: KIND.snow };
+      const m = Math.min(x2 - x1, z2 - z1) / 2, d = outside(x, z, x1 + m, z1 + m, x2 - m, z2 - m);   // from the crest line
+      const h = 2.1 * (1 - smooth01(m - 0.6, m + 1.4, d)) + 0.15 * symNoise(x * 0.6, z * 0.6, 27);
+      if (h > T.h[k] + 0.05 && (!best || h > best.h)) best = { h, kind: KIND.snow };
     }
-    return null;
+    return best;
   });
   // frozen lake (sunk 0.8 m, flat ice) and its snowy shore
   T.layer((x, z) => {
     const r = Math.hypot(x / 1.3, z) + 2 * (symNoise(x * 0.1, z * 0.1, 24) - 0.5);
     if (r < LAKE) return { h: -0.8, kind: KIND.ice };
-    if (r < LAKE + 2.5) return { h: -0.4, kind: KIND.snow };
+    if (r < LAKE + 3) return { h: -0.8 * (1 - smooth01(LAKE, LAKE + 3, r)), kind: KIND.snow };
     return null;
   });
-  // flat pads for the buildings
-  T.layer((x, z) => {
-    for (const [a, b, c, d] of [[-52, 6, -34, 20], [-36, 26, -26, 34], [-30, -26, -18, -16], [-66, 4, -54, 22], [-66, -42, -54, -27], [-10, 36, 2, 46]]) if (x > a - 1 && x < c + 1 && z > b - 1 && z < d + 1) return { h: 0, kind: KIND.snow };
-    return null;
+  // flat pads for the buildings, blending into the ground round them over 2.5 m
+  T.layer((x, z, k) => {
+    let f = 1;
+    for (const [a, b, c, d] of [[-52, 6, -34, 20], [-36, 26, -26, 34], [-30, -26, -18, -16], [-66, 4, -54, 22], [-66, -42, -54, -27], [-10, 36, 2, 46]]) f = Math.min(f, smooth01(0, 2.5, outside(x, z, a - 1, b - 1, c + 1, d + 1)));
+    return f < 1 ? { h: T.h[k] * f, kind: f === 0 ? KIND.snow : undefined } : null;
   });
   // boundary: snowbank wall
   T.layer((x, z) => {
@@ -54,9 +63,10 @@ export function buildFrost(world) {
     if (v > 0.955 - 0.03 * symNoise(x * 0.05, z * 0.05, 25)) return { h: 9 + 2 * symNoise(x * 0.1, z * 0.1, 26), kind: KIND.snow };
     return null;
   }, false);
-  T.quantize(0.4);
+  T.smoothGround(0.2, 1.0, { low: true });
   T.build(world);
-  const gy = (x, z) => T.heightAt(x, z);
+  const gy = (x, z) => T.heightAt(x, z);                 // collision height (spawns)
+  const sy = (x, z) => T.surfaceY(x, z) ?? gy(x, z);     // drawn ground (props)
 
   for (const s of [1, -1]) {
     const k = kit(world, s);
@@ -71,13 +81,14 @@ export function buildFrost(world) {
     // fuel tanks and the mast
     for (const z of [-4, -1]) {
       const tank = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 4, 14), new THREE.MeshStandardMaterial({ color: 0x9a3a2a, roughness: 0.6 }));
-      tank.rotation.x = Math.PI / 2; tank.position.set(k.X(-30), gy(k.X(-30), k.Z(z)) + 1.1, k.Z(z)); tank.castShadow = true; world.group.add(tank);
-      k.box(-30, gy(k.X(-30), k.Z(z)), z, 2.0, 2.2, 3.8, 'red', { invisible: true });
+      const ty = T.groundUnder(k.X(-30), k.Z(z), 2.2, 4);
+      tank.rotation.x = Math.PI / 2; tank.position.set(k.X(-30), ty + 1.1, k.Z(z)); tank.castShadow = true; world.group.add(tank);
+      k.box(-30, ty, z, 2.0, 2.2, 3.8, 'red', { invisible: true });
     }
-    k.box(-44, 0, 22, 0.4, 12, 0.4, 'dark');                                             // antenna mast
+    k.box(-44, T.groundUnder(k.X(-44), k.Z(22), 0.4, 0.4) - 0.1, 22, 0.4, 12, 0.4, 'dark');                                             // antenna mast
     // crates and sled at the station
     k.crate(-36, 12, 2); k.crate(-34.8, 12, 1);
-    k.box(-18, gy(k.X(-18), k.Z(8)), 8, 3, 1.1, 1.6, 'crate');
+    k.box(-18, T.groundUnder(k.X(-18), k.Z(8), 3, 1.6), 8, 3, 1.1, 1.6, 'crate');
     // spawns: behind the lab, and in the south-west corner behind a snow wall
     k.box(-56, 0, 13, 0.6, 2.6, 9, 'wall');
     k.box(-59.5, 0, 7.8, 7, 2.6, 0.6, 'wall'); k.box(-59.5, 0, 18.2, 7, 2.6, 0.6, 'wall');   // side walls
@@ -92,10 +103,10 @@ export function buildFrost(world) {
     for (let i = 0; i < 500 && n < 60; i++) {
       const x = -70 + rand01(i, 31) * 66, z = -46 + rand01(i, 32) * 92;
       if (Math.hypot(x / 1.3, z) < LAKE + 6 || x < -54) continue;
-      if (Math.abs(gy(x, z) - gy(x + 1.5, z)) > 0.41 || Math.abs(gy(x, z) - gy(x, z + 1.5)) > 0.41) continue;
+      if (Math.abs(sy(x, z) - sy(x + 1.5, z)) > 0.41 || Math.abs(sy(x, z) - sy(x, z + 1.5)) > 0.41) continue;
       const [tx, tz] = [k.X(x), k.Z(z)];
-      if (rand01(i, 33) < 0.7) tree(world, tx, gy(tx, tz), tz, 7 + rand01(i, 34) * 4, s > 0 ? i : i + 500, 'pine', true);
-      else boulder(world, tx, gy(tx, tz), tz, 1.6 + rand01(i, 35), 1.2 + rand01(i, 36) * 0.6, 1.6, s > 0 ? 900 + i : 1500 + i, 0x8e959b);
+      if (rand01(i, 33) < 0.7) tree(world, tx, sy(tx, tz) - 0.1, tz, 7 + rand01(i, 34) * 4, s > 0 ? i : i + 500, 'pine', true);
+      else boulder(world, tx, T.groundUnder(tx, tz, 1.6, 1.6), tz, 1.6 + rand01(i, 35), 1.2 + rand01(i, 36) * 0.6, 1.6, s > 0 ? 900 + i : 1500 + i, 0x8e959b);
       n++;
     }
   }

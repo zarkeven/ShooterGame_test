@@ -14,6 +14,7 @@
 //   |  shelf + huts (rotated)           village (rotated)           |
 //   +---------------------------------------------------------------+
 //
+// Ground: 0.5 m cells, smooth (terrain.js smoothGround); mesa, shelves, ridges and outcrops keep sheer rock faces.
 // Heights: valley 0, riverbed -0.8, spawn plateaus 2.4, cliff shelves 3.2, ridges 3-5.6 (one low climbable
 // section at 2.0), mesa 4.8 with a cave through it (chamber floor -0.8), house roofs 6.7.
 import * as THREE from './three.js';
@@ -22,6 +23,7 @@ import { Terrain, KIND, symNoise, fbm, boulder, tree, bush, lamp, rand01 } from 
 
 const MESA = 4.8;
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const smooth01 = (a, b, v) => { const t = clamp01((v - a) / (b - a)); return t * t * (3 - 2 * t); };
 
 function sign(world, text, x, y, z, ry = 0, h = 0.5) {
   const s = makeSign(text, h);
@@ -93,7 +95,7 @@ export function buildKestrel(world) {
   world.clear();
   const X0 = -56, X1 = 56, Z0 = -44, Z1 = 44;
   world.bounds = { minX: X0, maxX: X1, minZ: Z0, maxZ: Z1 };
-  const T = new Terrain(X0, Z0, X1, Z1, 1);
+  const T = new Terrain(X0, Z0, X1, Z1, 0.5);
 
   // ---------------------------------------------------------------- terrain layers (canonical, auto-rotated)
   const mesaR = (x, z) => { const th = Math.atan2(z, x); return 11 + 1.3 * Math.cos(2 * th) + 0.6 * Math.cos(4 * th) + 1.4 * (symNoise(x * 0.18, z * 0.18, 3) - 0.5); };
@@ -103,7 +105,7 @@ export function buildKestrel(world) {
   // ground: dirt with dry-grass patches and gentle rolls
   T.layer((x, z) => {
     const g = symNoise(x * 0.09, z * 0.09, 5);
-    const roll = symNoise(x * 0.07, z * 0.07, 9) > 0.66 ? 0.4 : 0;
+    const roll = 0.6 * smooth01(0.6, 0.74, symNoise(x * 0.07, z * 0.07, 9));
     return { h: roll, kind: g > 0.56 ? KIND.grass : KIND.dirt };
   }, false);
 
@@ -117,8 +119,8 @@ export function buildKestrel(world) {
   // rock outcrops at the plateau's lip: split it into three exits (centre, north, south) and block long sightlines
   T.layer((x, z) => {
     for (const cz of [12, -12]) {
-      const dx = x + 37, dz = z - cz, r = 4.6 + 1.2 * (fbm(x * 0.3, z * 0.3, 44) - 0.5);
-      if (dx * dx + dz * dz < r * r) return { h: 5.6 + 2.8 * fbm(x * 0.45, z * 0.45, 46), kind: KIND.rock };
+      const dx = x + 37, dz = z - cz, r = 5.2 + 1.2 * (fbm(x * 0.3, z * 0.3, 44) - 0.5), q = Math.hypot(dx, dz) / r;
+      if (q < 1) return { h: (5.6 + 2.8 * fbm(x * 0.45, z * 0.45, 46)) * smooth01(0, 0.22, 1 - q), kind: KIND.rock };
     }
     return null;
   });
@@ -129,7 +131,7 @@ export function buildKestrel(world) {
     return null;
   });
   // ridges between mid and the outer lanes, with gaps, a low climbable section and tapered ends
-  T.layer((x, z) => {
+  T.layer((x, z, k) => {
     if (x < -18 || x > 31) return null;
     if (x > 13 && x < 18) return null;                                              // gap
     const dz = Math.abs(z - zr(x));
@@ -137,15 +139,17 @@ export function buildKestrel(world) {
     let H = 4.4 + 2.4 * (fbm(x * 0.2, 3, 31) - 0.5) + 1.6 * (fbm(x * 0.6, z * 0.6, 33) - 0.5);   // jagged crest
     if (x > -7 && x < -2) H = 2.0;                                                  // climb over here
     if (Math.abs(x) > 27) H = 2.0;
-    return dz < 2.2 ? { h: H, kind: KIND.rock } : { h: Math.min(H, 0.8 + 0.8 * fbm(x * 0.7, z * 0.7, 35)), kind: KIND.rock };
+    const foot = Math.min(H, 0.8 + 0.8 * fbm(x * 0.7, z * 0.7, 35));                 // rubble at the foot
+    return { h: dz < 2.0 ? H : Math.max(T.h[k], foot * (1 - smooth01(2.2, 3.0, dz))), kind: KIND.rock };
   });
-  // riverbed (wadi) along the north lane: 0.8 m deep, sandy, banks in 0.4 m steps
+  // riverbed (wadi) along the north lane: 0.8 m deep, sandy, sloping banks
   T.layer((x, z, k) => {
     if (x < -32 || x > 35) return null;
     const d = Math.abs(z - zc(x));
-    if (d > 2.8 || T.h[k] > 0.4) return null;
-    const deep = x > -30 && x < 33 && d < 1.6;
-    return { h: deep ? -0.8 : -0.4, kind: KIND.sand };
+    if (d > 3.0 || T.h[k] > 0.65) return null;
+    const ends = smooth01(-32, -29, x) * (1 - smooth01(32, 35, x));
+    const h = -0.8 * ends * (1 - smooth01(1.2, 3.0, d));
+    return { h: Math.min(h, T.h[k]), kind: d < 2.4 ? KIND.sand : undefined };
   });
   // cliff shelf (3.2 m) along the north-east edge, with a ramp up from the west
   T.layer((x, z) => {
@@ -188,9 +192,10 @@ export function buildKestrel(world) {
     for (const [a, b, c, d] of pads) if (x > a && x < c && z > b && z < d) return { h: T.h[k] > 2 ? 3.2 : 0, kind: KIND.dirt };
     return null;
   });
-  T.quantize(0.4);
+  T.smoothGround(0.2, 1.0, { low: true });
   T.build(world);
-  const gy = (x, z) => T.heightAt(x, z);
+  const gy = (x, z) => T.heightAt(x, z);                 // collision height (spawns, stair ends)
+  const sy = (x, z) => T.surfaceY(x, z) ?? gy(x, z);     // drawn ground (props)
 
   // ---------------------------------------------------------------- objects (every one placed in rotated pairs)
   // R(x, z) gives the rotated copy; place(fn) runs fn for the canonical side (s = 1) and the rotated side (s = -1)
@@ -248,7 +253,7 @@ export function buildKestrel(world) {
     sign(world, 'SHELF', s * 25, 4.8, s * 39.6, s > 0 ? Math.PI : 0, 0.45);
     // ---- spawn plateau: a boulder screen in front of the spawn points (no line of sight into spawn from mid);
     // you leave around its ends
-    for (const z of [-8.2, -4.9, -1.6, 1.6, 4.9, 8.2]) boulder(world, s * -46, gy(s * -46, s * z), s * z, 2.4, 3.2, 3.6, (s > 0 ? 300 : 340) + Math.round(z * 10));
+    for (const z of [-8.2, -4.9, -1.6, 1.6, 4.9, 8.2]) boulder(world, s * -46, sy(s * -46, s * z) - 0.15, s * z, 2.4, 3.2, 3.6, (s > 0 ? 300 : 340) + Math.round(z * 10));
     // ---- mesa access: wooden stairs on the north-west face, a boulder scramble on the south-west face
     let xe = -20; while (xe < 0 && gy(xe, 7.5) < MESA - 0.01) xe += 0.25;
     world.stairs(s * (xe - 6.2), 0, s * 7.5, 2.2, MESA, 6.2, 12, dir('+x', s), 'crate');
@@ -266,20 +271,20 @@ export function buildKestrel(world) {
     sign(world, 'CAVE', s * 0, 3.6, s * (mesaR(0, 12) + 0.6), s > 0 ? 0 : Math.PI, 0.5);
     // ---- mid valley: birches, boulders, bushes (canonical west half)
     const trees = [[-30, 6], [-27.5, -3], [-25, 10.5], [-23, -9], [-20.5, 3.5], [-17, -13], [-28.5, 14.5], [-15.5, 13.5], [-33, -8.5], [-24, -14.5]];
-    trees.forEach(([x, z], i) => tree(world, s * x, gy(s * x, s * z), s * z, 7 + (i % 3) * 1.3, s > 0 ? i + 1 : i + 31));
+    trees.forEach(([x, z], i) => tree(world, s * x, sy(s * x, s * z) - 0.1, s * z, 7 + (i % 3) * 1.3, s > 0 ? i + 1 : i + 31));
     const rocks = [[-26, 1.5, 2.2, 1.4, 1.8], [-21.5, -4.5, 1.8, 1.2, 2.6], [-19.5, 11.5, 2.6, 1.6, 1.8], [-14.5, -9.5, 1.6, 1.3, 1.6], [-31, 11, 1.8, 1.1, 1.6], [-29.5, -12.5, 2.2, 1.5, 1.8], [-12.5, 15.5, 1.6, 1.2, 1.4]];
-    rocks.forEach(([x, z, w, h, d], i) => boulder(world, s * x, gy(s * x, s * z), s * z, w, h, d, s > 0 ? 50 + i : 80 + i));
+    rocks.forEach(([x, z, w, h, d], i) => boulder(world, s * x, sy(s * x, s * z) - 0.15, s * z, w, h, d, s > 0 ? 50 + i : 80 + i));
     for (let i = 0; i < 26; i++) {
       const x = -38 + rand01(i, 1) * 34, z = -18 + rand01(i, 2) * 36;
       if (Math.hypot(x, z) < 14) continue;
-      bush(world, s * x, gy(s * x, s * z), s * z, 0.7 + rand01(i, 3) * 0.8, i);
+      bush(world, s * x, sy(s * x, s * z) - 0.1, s * z, 0.7 + rand01(i, 3) * 0.8, i);
     }
     // north lane dressing: riverbank rocks
     for (const [x, w] of [[-26, 1.6], [-14, 2.0], [4, 1.8], [14, 1.4], [30, 2.2]]) {
       const z = zc(x) + (x % 2 ? 3.6 : -3.4);
-      boulder(world, s * x, gy(s * x, s * z), s * z, w, 1.1, w * 0.9, s > 0 ? 120 + x : 160 + x);
+      boulder(world, s * x, sy(s * x, s * z) - 0.15, s * z, w, 1.1, w * 0.9, s > 0 ? 120 + x : 160 + x);
     }
-    boulder(world, s * -36.5, gy(s * -36.5, s * 20.5), s * 20.5, 2.4, 1.6, 2.0, s > 0 ? 201 : 202);
+    boulder(world, s * -36.5, sy(s * -36.5, s * 20.5) - 0.15, s * 20.5, 2.4, 1.6, 2.0, s > 0 ? 201 : 202);
   });
   sign(world, 'KESTREL CANYON', -49, 4.8, 0, -Math.PI / 2, 0.6);
   sign(world, 'KESTREL CANYON', 49, 4.8, 0, Math.PI / 2, 0.6);

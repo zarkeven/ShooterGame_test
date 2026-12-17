@@ -1,10 +1,11 @@
-// Heightfield terrain: a grid of columns (1 m cells) with heights quantised to 0.4 m terraces so the player
-// controller can walk up slopes (step-up is 0.5 m) while bigger jumps stay cliffs. Cells can also carry a "roof"
-// slab (a rock ceiling) to make caves and tunnels.
+// Heightfield terrain: a grid of columns. Every map and level-editor level now uses 0.5 m cells with smooth ground
+// (smoothGround): drawn as smooth slopes, colliding per cell at the drawn height in steps the player controller walks
+// up (step-up is 0.5 m), so only steep ground and real cliffs block you. (quantize, 0.4 m terraces, is the old way.)
+// Cells can also carry a "roof" slab (a rock ceiling) to make caves and tunnels.
 //
 // Collision: merged invisible boxes (one per run of equal-height cells). Rendering: one mesh whose top surface is
-// smoothed across walkable terraces (so slopes look like slopes, not stairs) with vertical faces only at real
-// cliffs, coloured per vertex (dirt / sand / grass / rock) with some noise for a natural look.
+// smoothed across small steps, with vertical faces only at cliffs, coloured per vertex (dirt / sand / grass / rock,
+// blended between neighbouring cells) with some noise for a natural look.
 import * as THREE from './three.js';
 
 // ------------------------------------------------------------------ deterministic noise
@@ -57,8 +58,15 @@ export class Terrain {
   // cliffs, while collision stays one box column per cell at the drawn height in the cell's middle, on a q m step (so
   // feet stay within a few cm of the drawn ground except on the sides of very steep slopes, which can't be walked up).
   // drawH keeps the drawn heights; h becomes the collision heights. After changing drawH, refreshSmooth(range).
-  smoothGround(q = 0.2) {
-    this.drawH = new Float32Array(this.h); this.drawSmooth = Infinity; this.smoothQ = q;
+  // smooth: the biggest height step between neighbouring cells that is still smoothed over. Infinity (the editor) =
+  // no cliffs at all; the built-in maps pass about 1 m, so their hills and banks are smooth but cliffs, ledges and
+  // trench walls stay sheer rock faces. Cave / tunnel cells (rb set) keep their floor (on q steps) for collision.
+  // low: collide at the lowest drawn corner of each cell instead of its middle. The player's 0.6 m body always
+  // overlaps the next cell uphill and stands on the highest one, so on a slope the middle leaves feet up to ~0.3 m
+  // above the drawn ground; the lowest corner keeps them within a few cm (the built-in maps use it).
+  smoothGround(q = 0.2, smooth = Infinity, { low = false } = {}) {
+    this.drawH = new Float32Array(this.h); this.drawSmooth = smooth; this.smoothQ = q; this.lowCollide = low;
+    for (let k = 0; k < this.n; k++) if (!Number.isNaN(this.rb[k])) { const Q = (v) => Math.round(v / q) * q; this.drawH[k] = Q(this.drawH[k]); this.rb[k] = Q(this.rb[k]); this.rt[k] = Q(this.rt[k]); }
     this.refreshSmooth(0, 0, this.nx - 1, this.nz - 1);
   }
   // collision heights for an inclusive cell range whose drawn heights changed (and one cell round: a cell's middle
@@ -66,8 +74,22 @@ export class Terrain {
   refreshSmooth(i0, j0, i1, j1) {
     const q = this.smoothQ;
     for (let j = Math.max(0, j0 - 1); j <= Math.min(this.nz - 1, j1 + 1); j++) for (let i = Math.max(0, i0 - 1); i <= Math.min(this.nx - 1, i1 + 1); i++) {
-      this.h[j * this.nx + i] = Math.round(this.surfaceY(this.cx(i), this.cz(j)) / q) * q;
+      const k = j * this.nx + i;
+      if (!Number.isNaN(this.rb[k])) { this.h[k] = this.drawH[k]; continue; }
+      const x = this.cx(i), z = this.cz(j), e = this.cell * 0.49;
+      const y = this.lowCollide ? Math.min(this.surfaceY(x - e, z - e), this.surfaceY(x + e, z - e), this.surfaceY(x + e, z + e), this.surfaceY(x - e, z + e)) : this.surfaceY(x, z);
+      this.h[k] = Math.round(y / q) * q;
     }
+  }
+  // Lowest drawn ground under a w × d footprint centred on x, z (corners and middle): stand things on it so their
+  // downhill side doesn't float.
+  groundUnder(x, z, w = 0, d = 0) {
+    let lo = Infinity;
+    for (const [a, b] of [[0, 0], [-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const y = this.surfaceY(x + a * w / 2, z + b * d / 2);
+      if (y !== null) lo = Math.min(lo, y);
+    }
+    return lo === Infinity ? this.heightAt(x, z) : lo;
   }
   cx(i) { return this.x0 + (i + 0.5) * this.cell; }
   cz(j) { return this.z0 + (j + 0.5) * this.cell; }
@@ -170,6 +192,9 @@ export class Terrain {
     const cOf = (k) => { const i = k % nx, j = (k - i) / nx; return ((j - rj0) * cw + (i - ri0)) * 4; };
     // corner heights for each cell's top surface: average with neighbours on the same walkable slope
     const corner = new Float32Array(cw * (cj1 - rj0) * 4);   // order: (i,j) (i+1,j) (i+1,j+1) (i,j+1)
+    // and the ground colour at each of those corners: the painted kinds of the same cells blended, so patches of
+    // grass / dirt / snow fade into each other instead of showing every cell's square edge
+    const cornerRGB = new Float32Array(cw * (cj1 - rj0) * 12);
     const cellsAt = (vi, vj) => {                  // cells touching grid vertex (vi, vj)
       const out = [];
       for (const [di, dj] of [[-1, -1], [0, -1], [0, 0], [-1, 0]]) {
@@ -182,9 +207,15 @@ export class Terrain {
       const k = j * nx + i, t = top(k), o = cOf(k);
       const vs = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]];
       for (let c = 0; c < 4; c++) {
-        let s = 0, n = 0;
-        for (const kk of cellsAt(vs[c][0], vs[c][1])) { const tt = top(kk); if (Math.abs(tt - t) <= SMOOTH) { s += tt; n++; } }
+        let s = 0, n = 0, r = 0, g = 0, b = 0;
+        for (const kk of cellsAt(vs[c][0], vs[c][1])) {
+          const tt = top(kk); if (Math.abs(tt - t) > SMOOTH) continue;
+          const kc = KIND_COLORS[this.kind[kk]];
+          s += tt; n++; r += kc[0]; g += kc[1]; b += kc[2];
+        }
         corner[o + c] = n ? s / n : t;
+        const kc = KIND_COLORS[this.kind[k]], oc = (o + c) * 3;
+        cornerRGB[oc] = n ? r / n : kc[0]; cornerRGB[oc + 1] = n ? g / n : kc[1]; cornerRGB[oc + 2] = n ? b / n : kc[2];
       }
     }
     const pos = [], col = [];
@@ -199,9 +230,8 @@ export class Terrain {
       const ca = rgbOf(a), cb = rgbOf(b), cc = rgbOf(c), cd = rgbOf(d);
       tri(a, b, c, ca, cb, cc); tri(a, c, d, ca, cc, cd);
     };
-    // the painted kind, however steep the ground (smooth ground used to turn rock past 45 degrees; the rock's strata,
-    // sampled only at the cell corners, came out as dark zigzag stripes up tall hills)
-    const groundColor = (k) => (p) => tint(KIND_COLORS[this.kind[k]], p[0], p[1], p[2]);
+    // (tops use the painted kinds however steep the ground: smooth ground used to turn rock past 45 degrees, and the
+    // rock's strata, sampled only at the cell corners, came out as dark zigzag stripes up tall hills)
     // sandstone faces: horizontal strata plus blotches
     const wallColor = (p) => {
       const strata = 0.86 + 0.14 * Math.sin(p[1] * 2.6 + 3 * vnoise(p[0] * 0.15, p[2] * 0.15, 4));
@@ -211,8 +241,10 @@ export class Terrain {
       const k = j * nx + i;
       if (skipK(k)) continue;
       const ax = x0 + i * cell, az = z0 + j * cell, bx = ax + cell, bz = az + cell;
-      const c = corner.subarray(cOf(k), cOf(k) + 4);
-      quad([ax, c[0], az], [bx, c[1], az], [bx, c[2], bz], [ax, c[3], bz], groundColor(k));
+      const c = corner.subarray(cOf(k), cOf(k) + 4), cc = cornerRGB.subarray(cOf(k) * 3, cOf(k) * 3 + 12);
+      const pa = [ax, c[0], az], pb = [bx, c[1], az], pc = [bx, c[2], bz], pd = [ax, c[3], bz];
+      const ta = tint(cc.subarray(0, 3), ...pa), tb = tint(cc.subarray(3, 6), ...pb), tc = tint(cc.subarray(6, 9), ...pc), td = tint(cc.subarray(9, 12), ...pd);
+      tri(pa, pb, pc, ta, tb, tc); tri(pa, pc, pd, ta, tc, td);
       if (!Number.isNaN(rb[k])) {
         // cave: floor and ceiling
         const gc = (p) => tint(KIND_COLORS[KIND.gravel], p[0], p[1], p[2], 0.55);
@@ -240,8 +272,11 @@ export class Terrain {
       // tops like a cliff would cover the cave mouth with a wall you can walk through but not see through
       if (!Number.isNaN(rb[kA]) || !Number.isNaN(rb[kB])) {
         const caveWall = (p) => tint(this.wallColor || ROCK_WALL, p[0], p[1], p[2], 0.42 + 0.12 * vnoise(p[0] * 0.6, p[1] * 1.3 + p[2] * 0.6, 8));
-        for (const [y0, y1] of [...minus(solid(kA), solid(kB)), ...minus(solid(kB), solid(kA))]) {
-          if (y1 <= this.base + 0.01) continue;
+        // where the two top surfaces were smoothed into one, nothing above it is a face (it would poke through)
+        const joined = Math.abs(cA1 - cB1) < 0.01 && Math.abs(cA2 - cB2) < 0.01, cap = joined ? Math.min(cA1, cA2) : Infinity;
+        for (let [y0, y1] of [...minus(solid(kA), solid(kB)), ...minus(solid(kB), solid(kA))]) {
+          y1 = Math.min(y1, cap);
+          if (y1 <= this.base + 0.01 || y1 - y0 < 0.01) continue;
           quad([p1[0], y0, p1[1]], [p2[0], y0, p2[1]], [p2[0], y1, p2[1]], [p1[0], y1, p1[1]], y1 >= Math.max(top(kA), top(kB)) - 0.01 ? wallColor : caveWall);   // rock face outside, darker inside
         }
         return;

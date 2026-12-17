@@ -14,6 +14,7 @@
 //   - Crossing routes: a sunken lane along each flank (joining the two fire trenches' ends), a sap pushed out from each
 //     fire trench towards the mine crater, and the sally ramps through the wire gaps.
 //   - Support area between the trench lines: a ruined farmhouse, craters, trees.
+//   Ground: 0.5 m cells, smooth (terrain.js smoothGround); trench and dugout walls stay sheer.
 import { Terrain, KIND, symNoise } from './terrain.js';
 import { kit, sign } from './map_kit.js';
 import { TrenchArt, dressTrenches, trenchKit, craterDressing } from './trench.js';
@@ -21,10 +22,11 @@ import { TrenchArt, dressTrenches, trenchKit, craterDressing } from './trench.js
 const W = 72, D = 48, F = -2.0, FS = -1.6;            // trench floor, sap floor (the ground is 0)
 const ROOF_B = F + 2.0, ROOF_T = F + 2.4;             // dugout ceiling and the ground over it
 // Reverse slope: each fire trench runs along a low crest (ground 0 out to |x| = 40); behind it the ground falls 2.4 m
-// (0.4 m a metre) to the support area and the reserve trench, which no man's land can't see into. Trench floors are
+// (0.4 m a metre, a smooth slope) to the support area and the reserve trench, which no man's land can't see into. Trench floors are
 // 2 m below the ground they're cut into.
 const DIP = -2.4;
-const g = (x) => -0.4 * Math.max(0, Math.min(6, Math.floor(Math.abs(x) - 40)));
+const g = (x) => -0.4 * Math.max(0, Math.min(6, Math.abs(x) - 40.5));
+const smooth01 = (a, b, v) => { const t = Math.max(0, Math.min(1, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 // ------------------------------------------------------------------ layout (canonical: team 0, west)
 const inR = (x, z, r) => x > r[0] && x < r[2] && z > r[1] && z < r[3];
@@ -60,7 +62,7 @@ const TRENCH = [
 const SAP = path([[-27, 4], [-22, 4], [-22, 9], [-18, 9]]);
 // dugouts: a tunnel from the fire trench's back wall into a room (roofed cells)
 const ROOMS = [[-34, -9, -30, -7], [-39, -11, -34, -5], [-34, 21, -30, 23], [-39, 19, -34, 25]];
-// ramps: rect, axis it rises along, direction, first cell's height (+0.4 per cell)
+// ramps: rect, axis it rises along, direction, height at the low end (+0.4 a metre)
 const RAMPS = [
   ...[-26, -6, 26].map((z) => ({ r: [-26, z, -22, z + 2], axis: 'x', dir: 1, h0: -1.6 })),   // sally ramps out of the fire trench
   ...[-29, 10].map((z) => ({ r: [-58, z, -54, z + 2], axis: 'x', dir: 1, h0: DIP + F + 0.4 })),   // out of the reserve trench
@@ -88,7 +90,7 @@ function dig(x, z) {
   for (const p of RAMPS) {
     if (!inR(x, z, p.r)) continue;
     const c = p.axis === 'x' ? x : z, lo = p.axis === 'x' ? p.r[0] : p.r[1], hi = p.axis === 'x' ? p.r[2] : p.r[3];
-    return { h: p.h0 + 0.4 * Math.floor(p.dir > 0 ? c - lo : hi - c), kind: KIND.mud, m: 2 };
+    return { h: p.h0 + 0.4 * Math.max(0, (p.dir > 0 ? c - lo : hi - c) - 0.25), kind: KIND.mud, m: 2 };
   }
   for (const r of TRENCH) if (inR(x, z, r)) return { h: g(x) + F, kind: KIND.mud, m: 1 };
   for (const r of SAP) if (inR(x, z, r)) return { h: FS, kind: KIND.mud, m: 4 };
@@ -98,17 +100,17 @@ function dig(x, z) {
 export function buildTrench(world) {
   world.clear();
   world.bounds = { minX: -W, maxX: W, minZ: -D, maxZ: D };
-  const T = new Terrain(-W, -D, W, D, 1);
+  const T = new Terrain(-W, -D, W, D, 0.5);
   T.wallColor = [0x5a, 0x48, 0x36];                    // dark mud cliffs
-  // how far (cells) each cell is from the nearest trench / dugout / ramp, so the rolling ground leaves the trench lips
+  // how far (metres) each cell is from the nearest trench / dugout / ramp, so the rolling ground leaves the trench lips
   // level (and the trenches 2 m deep)
-  const near = new Uint8Array(T.n).fill(9);
+  const near = new Float32Array(T.n).fill(9), R = Math.round(8 / T.cell);
   for (let j = 0; j < T.nz; j++) for (let i = 0; i < T.nx; i++) {
     const x = T.cx(i), z = T.cz(j);
     if (!dig(x, z) && !dig(-x, -z)) continue;
-    for (let dj = -8; dj <= 8; dj++) for (let di = -8; di <= 8; di++) {
+    for (let dj = -R; dj <= R; dj++) for (let di = -R; di <= R; di++) {
       const ii = i + di, jj = j + dj;
-      if (ii >= 0 && jj >= 0 && ii < T.nx && jj < T.nz) { const kk = jj * T.nx + ii; near[kk] = Math.min(near[kk], Math.max(Math.abs(di), Math.abs(dj))); }
+      if (ii >= 0 && jj >= 0 && ii < T.nx && jj < T.nz) { const kk = jj * T.nx + ii; near[kk] = Math.min(near[kk], Math.max(Math.abs(di), Math.abs(dj)) * T.cell); }
     }
   }
   const fade = (k, a, b) => Math.max(0, Math.min(1, (near[k] - a) / (b - a)));
@@ -126,7 +128,7 @@ export function buildTrench(world) {
   T.layer((x, z) => {
     const r = Math.hypot(x, z);
     if (r >= MINE_R) return null;
-    const h = r < 5 ? -3.2 : r < 13 ? -3.2 + 3.2 * (r - 5) / 8 : r < 14 ? 0.4 : r < 15 ? 0.8 : 0.4;
+    const h = r < 5 ? -3.2 : r < 13 ? -3.2 + 3.2 * smooth01(5, 13, r) : 0.8 * Math.sin(Math.PI * (r - 13) / 3) ** 2 + 0.3 * (r - 13) / 3;
     return { h, kind: KIND.mud };
   }, false);
   // shell craters (bowl and a low rim) and spoil heaps
@@ -134,7 +136,7 @@ export function buildTrench(world) {
     for (const [cx, cz, r, d] of CRATERS) {
       const q = Math.hypot(x - cx, z - cz) / r;
       if (q < 1) return { h: g(x) - d * (1 - q * q), kind: KIND.mud };
-      if (q < 1.3) return { h: g(x) + 0.4, kind: KIND.mud };
+      if (q < 1.4) return { h: g(x) + 0.5 * Math.sin(Math.PI * (q - 1) / 0.4), kind: KIND.mud };
     }
     for (const [cx, cz, r, hh] of MOUNDS) {
       const q = Math.hypot(x - cx, z - cz) / r;
@@ -147,7 +149,7 @@ export function buildTrench(world) {
     if (x < -27 || x > 27) return null;
     const d = Math.abs(z - laneZ(x));
     if (d >= 4.5) return null;
-    return { h: d < 1.5 ? -1.6 : d < 2.5 ? -1.2 : d < 3.5 ? -0.8 : -0.4, kind: KIND.mud };
+    return { h: -1.6 * (1 - smooth01(1.3, 4.5, d)), kind: KIND.mud };
   });
   // the trenches, dugouts and ramps (mask: what trench.js dresses)
   const mask = new Uint8Array(T.n);
@@ -158,11 +160,11 @@ export function buildTrench(world) {
     if (v > 0.955 - 0.03 * symNoise(x * 0.05, z * 0.05, 64) || Math.abs(x) > 67 + 1.5 * symNoise(x * 0.1, z * 0.1, 67)) return { h: 4.4 + 2 * symNoise(x * 0.1, z * 0.1, 65), kind: symNoise(x * 0.2, z * 0.2, 68) > 0.5 ? KIND.grass : KIND.dirt };
     return null;
   }, false);
-  T.quantize(0.4);
+  T.smoothGround(0.2, 1.0, { low: true });
   T.build(world);
   const H = (x, z) => T.heightAt(x, z);
   const dug = (x, z) => mask[T.at(x, z)] > 0;
-  const floor = (x, z) => dug(x, z) && Math.abs(H(x, z) - g(x) - F) < 0.01;
+  const floor = (x, z) => dug(x, z) && Math.abs(H(x, z) - g(x) - F) < 0.11;
   const ground = (x, z) => !dug(x, z) && H(x, z) > g(x) - 0.05;
   // runs of whole-metre z cells where pred(z + 0.5) holds
   const runsZ = (pred, z0, z1) => {

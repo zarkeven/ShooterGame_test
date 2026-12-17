@@ -146,7 +146,7 @@ On the ground you reach full speed and stop instantly, with no acceleration ramp
 - **Ridges**: jagged rock ridges (3–6 m) separate mid from the outer lanes. Each has a gap and a low section (2 m) you can climb over.
 - **Outer lanes**: a meandering dry riverbed (−0.8 m, with sloped banks) crossed by two wooden bridges. One half has a **village**: a two-storey house whose roof (6.7 m) is reached by exterior stairs, a hut, and a market shelter. The other half has a **cliff shelf** (3.2 m) with two huts, reached by a ramp or wooden stairs from the riverbed.
 
-Every walkable slope rises in steps of 0.4 m or less, so you walk up hills naturally, while anything steeper is a cliff or a climb. Collision is terraced in 0.4 m steps, but the ground is drawn as smooth slopes with real vertical cliff faces.
+All the terrain maps (Kestrel Canyon, Harrow Peaks, Frostline Station, Verdant Ruins and Ashfield Line) use the same ground as the Level Editor: 0.5 m squares, smooth slopes with no terraces, and ground colours that fade into each other. You walk on the drawn ground to within a few centimetres. Hills, banks, drifts and mounds are smooth; cliffs, ledges, the mesa, trench walls and temple tiers are still sheer rock you have to climb or mantle. A few spots changed with it: the moat and river on Verdant Ruins have sloping banks you can walk in and out of, Kestrel's riverbed and Ashfield's sunken lane have smooth banks instead of steps, and rock outcrops and snowdrifts are rounded.
 
 **Competitive checks**
 - **Timing:** shortest sprint from a spawn to the centre line is 8.6 s through mid, 8.7 s to the cave or mesa top, and 9.1 s through either outer lane. The outer lanes are the slightly longer flanks, and both teams get identical numbers.
@@ -529,7 +529,7 @@ renderer/
   src/gunsmith.js  Gunsmith screen: 3D gun you can turn, attachment slots, stat bars
   src/tacgear.js   Laser beams, weapon lights and their dazzle
   src/killstreaks.js  Killstreaks: earning, the nine streaks, their AI, HUD and networking
-  src/terrain.js   Heightfield terrain: terraced collision, smooth mesh, caves, boulders, trees, lamps
+  src/terrain.js   Heightfield terrain: smooth 0.5 m ground, collision, caves, boulders, trees, lamps
   src/level.js     Custom levels: format, validation, storage, building into the world
   src/editor.js    Level editor (live terrain brushes, the palette of every map piece, spawns, undo, test play)
   src/projectiles.js, effects.js, audio.js (procedural sound), hud.js, targets.js, net.js

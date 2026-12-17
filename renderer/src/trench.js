@@ -334,31 +334,34 @@ export function dressTrenches(T, mask, A = new TrenchArt(), opts = {}) {
     return len;
   };
   const cave = (k) => mask[k] && roof(k);
+  const NP = Math.max(2, Math.round(cell / 0.2)), PW = cell / NP;          // planks across a cell (0.2 m each on 1 m cells)
+  const BEAM_EVERY = Math.max(1, Math.round(1 / cell));                    // a ceiling beam every metre
   for (let k = 0; k < nx * nz; k++) {
     if (!cave(k)) continue;
     const i = k % nx, j = (k - i) / nx, ax = x0 + i * cell, az = z0 + j * cell, y = h[k], top = rb[k];
     const beamsAlongX = runLen(k, 1, 0, cave) <= runLen(k, 0, 1, cave);
-    for (let p = 0; p < 5; p++) {
-      const fk = tone(PAL.wood, 0.55 + 0.25 * ih(i, j * 5 + p, 9), y, 0.2);
-      A.quad('matte', fk, [ax, y + 0.015, az + p * 0.2], [ax + 1, y + 0.015, az + p * 0.2], [ax + 1, y + 0.015, az + p * 0.2 + 0.19], [ax, y + 0.015, az + p * 0.2 + 0.19]);
-      const ck = tone(PAL.wood, 0.5 + 0.2 * ih(i * 5 + p, j, 10));
-      if (beamsAlongX) A.quad('matte', ck, [ax + p * 0.2, top - 0.025, az], [ax + p * 0.2 + 0.19, top - 0.025, az], [ax + p * 0.2 + 0.19, top - 0.025, az + 1], [ax + p * 0.2, top - 0.025, az + 1]);
-      else A.quad('matte', ck, [ax, top - 0.025, az + p * 0.2], [ax + 1, top - 0.025, az + p * 0.2], [ax + 1, top - 0.025, az + p * 0.2 + 0.19], [ax, top - 0.025, az + p * 0.2 + 0.19]);
+    for (let p = 0; p < NP; p++) {
+      const fk = tone(PAL.wood, 0.55 + 0.25 * ih(i, j * NP + p, 9), y, 0.2);
+      A.quad('matte', fk, [ax, y + 0.015, az + p * PW], [ax + cell, y + 0.015, az + p * PW], [ax + cell, y + 0.015, az + p * PW + PW - 0.01], [ax, y + 0.015, az + p * PW + PW - 0.01]);
+      const ck = tone(PAL.wood, 0.5 + 0.2 * ih(i * NP + p, j, 10));
+      if (beamsAlongX) A.quad('matte', ck, [ax + p * PW, top - 0.025, az], [ax + p * PW + PW - 0.01, top - 0.025, az], [ax + p * PW + PW - 0.01, top - 0.025, az + cell], [ax + p * PW, top - 0.025, az + cell]);
+      else A.quad('matte', ck, [ax, top - 0.025, az + p * PW], [ax + cell, top - 0.025, az + p * PW], [ax + cell, top - 0.025, az + p * PW + PW - 0.01], [ax, top - 0.025, az + p * PW + PW - 0.01]);
     }
-    const bc = tone(PAL.woodDark, 0.9);
-    if (beamsAlongX) A.box('matte', bc, ax, top - 0.16, az + 0.43, ax + 1, top - 0.025, az + 0.57, false);
-    else A.box('matte', bc, ax + 0.43, top - 0.16, az, ax + 0.57, top - 0.025, az + 1, false);
+    const bc = tone(PAL.woodDark, 0.9), m = cell / 2;
+    if (beamsAlongX && j % BEAM_EVERY === 0) A.box('matte', bc, ax, top - 0.16, az + m - 0.07, ax + cell, top - 0.025, az + m + 0.07, false);
+    else if (!beamsAlongX && i % BEAM_EVERY === 0) A.box('matte', bc, ax + m - 0.07, top - 0.16, az, ax + m + 0.07, top - 0.025, az + cell, false);
   }
 
   // duckboards: down the middle of every narrow (2-5 m) run of floor cells of one height
   const floorish = (k) => (mask[k] === 1 || mask[k] === 4) && !roof(k);
+  const narrow = (n) => n * cell >= 2 - 1e-6 && n * cell <= 5 + 1e-6;
   for (let j = 0; j < nz; j++) {
     for (let i = 0; i < nx;) {
       const k = j * nx + i;
       if (!floorish(k)) { i++; continue; }
       let e = i;
       while (e + 1 < nx && floorish(k + e + 1 - i) && Math.abs(h[k + e + 1 - i] - h[k]) < 0.01) e++;
-      if (e - i + 1 >= 2 && e - i + 1 <= 5) duckboard(A, 'z', x0 + (i + e + 1) / 2 * cell, z0 + j * cell, z0 + (j + 1) * cell, h[k] + 0.1, 1);
+      if (narrow(e - i + 1)) duckboard(A, 'z', x0 + (i + e + 1) / 2 * cell, z0 + j * cell, z0 + (j + 1) * cell, h[k] + 0.1, 1);
       i = e + 1;
     }
   }
@@ -368,7 +371,7 @@ export function dressTrenches(T, mask, A = new TrenchArt(), opts = {}) {
       if (!floorish(k)) { j++; continue; }
       let e = j;
       while (e + 1 < nz && floorish((e + 1) * nx + i) && Math.abs(h[(e + 1) * nx + i] - h[k]) < 0.01) e++;
-      if (e - j + 1 >= 2 && e - j + 1 <= 5) duckboard(A, 'x', z0 + (j + e + 1) / 2 * cell, x0 + i * cell, x0 + (i + 1) * cell, h[k] + 0.105, 2);
+      if (narrow(e - j + 1)) duckboard(A, 'x', z0 + (j + e + 1) / 2 * cell, x0 + i * cell, x0 + (i + 1) * cell, h[k] + 0.105, 2);
       j = e + 1;
     }
   }
@@ -376,15 +379,20 @@ export function dressTrenches(T, mask, A = new TrenchArt(), opts = {}) {
   for (let k = 0; k < nx * nz; k++) {
     const i = k % nx, j = (k - i) / nx, ax = x0 + i * cell, az = z0 + j * cell;
     if (floorish(k) && vnoise(ax * 0.16 + 3, az * 0.16, 37) > 0.58) {
-      const y = h[k] + 0.04, wc = tone(PAL.water, 1);
-      A.quad('water', wc, [ax, y, az], [ax + 1, y, az], [ax + 1, y, az + 1], [ax, y, az + 1]);
+      // only on level floor (a sloping trench floor would show the flat water as steps)
+      const ys = [[0.02, 0.02], [cell - 0.02, 0.02], [cell - 0.02, cell - 0.02], [0.02, cell - 0.02]].map(([a, b]) => sy(ax + a, az + b));
+      if (Math.max(...ys) - Math.min(...ys) < 0.05) {
+        const y = Math.max(...ys) + 0.03, wc = tone(PAL.water, 1);
+        A.quad('water', wc, [ax, y, az], [ax + cell, y, az], [ax + cell, y, az + cell], [ax, y, az + cell]);
+      }
     }
     if (mask[k] === 2 && !roof(k)) {
-      const dx = (i + 1 < nx && mask[k + 1] && Math.abs(h[k + 1] - h[k]) > 0.2) || (i > 0 && mask[k - 1] && Math.abs(h[k - 1] - h[k]) > 0.2);
-      const cx = ax + 0.5, cz = az + 0.5, y = sy(cx, cz);
+      const D = T.drawH || h;                                  // ramps rise smoothly: compare the drawn heights
+      const dx = (i + 1 < nx && mask[k + 1] && Math.abs(D[k + 1] - D[k]) > 0.05) || (i > 0 && mask[k - 1] && Math.abs(D[k - 1] - D[k]) > 0.05);
+      const cx = ax + cell / 2, cz = az + cell / 2, y = sy(cx, cz);
       const lc = tone(PAL.woodDark, 0.8 + 0.3 * ih(i, j, 12));
-      if (dx) A.box('matte', lc, cx - 0.07, y - 0.05, az, cx + 0.07, y + 0.06, az + 1);
-      else A.box('matte', lc, ax, y - 0.05, cz - 0.07, ax + 1, y + 0.06, cz + 0.07);
+      if (dx) A.box('matte', lc, cx - 0.07, y - 0.05, az, cx + 0.07, y + 0.06, az + cell);
+      else A.box('matte', lc, ax, y - 0.05, cz - 0.07, ax + cell, y + 0.06, cz + 0.07);
     }
   }
   return A;

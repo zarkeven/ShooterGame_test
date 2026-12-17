@@ -14,6 +14,8 @@
 //   |  ↗ ramp  WATCH RIDGE (8 m) ↙ ramp ↙ exit ... tunnel ......... GORGE (-4 m)    |
 //   +---------------------------------------------------------------------------+
 //
+// Ground: 0.5 m cells, smooth (terrain.js smoothGround); terraces, ledges, the Crown, ridges and outcrops keep sheer
+// rock faces.
 // Heights: gorge floor -4 (a tunnel at its middle, under the valley), valley 0, terraces 2 and 4, spawn plateaus
 // 4.8, watch ridges 8, the Crown's rim 10.8 around a sunken caldera at 9.6, rock walls 12 and the boundary 22+.
 //
@@ -31,8 +33,9 @@ import { makeSign } from './models.js';
 import { Terrain, KIND, symNoise, fbm, boulder, tree, bush, lamp, rand01 } from './terrain.js';
 
 const CROWN = 10.8, CALDERA = 9.6, RIDGE = 8.0, PLATEAU = 4.8, GORGE = -4.0, WALL = 12.0;
-const SLOPE = 0.27;                       // walkable ramps rise at most this much per metre (0.4 m terraces)
+const SLOPE = 0.27;                       // walkable ramps rise at most this much per metre
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const smooth01 = (a, b, v) => { const t = clamp01((v - a) / (b - a)); return t * t * (3 - 2 * t); };
 
 // Shapes, in canonical (team 0 side) coordinates. Rotated copies come from Terrain.layer's symmetry.
 const crownR = (x, z) => { const th = Math.atan2(z, x); return 15 + 1.0 * Math.cos(2 * th) + 0.6 * Math.cos(4 * th) + 1.2 * (symNoise(x * 0.15, z * 0.15, 61) - 0.5); };
@@ -100,13 +103,13 @@ export function buildHarrow(world) {
   world.clear();
   const X0 = -98, X1 = 98, Z0 = -62, Z1 = 62;
   world.bounds = { minX: X0, maxX: X1, minZ: Z0, maxZ: Z1 };
-  const T = new Terrain(X0, Z0, X1, Z1, 1, -10);
+  const T = new Terrain(X0, Z0, X1, Z1, 0.5, -10);
 
   // ---------------------------------------------------------------- terrain layers (canonical, auto-rotated)
-  // ground: grass and dirt with low rolls (one 0.4 m terrace, always walkable)
+  // ground: grass and dirt with low rolls (always walkable)
   T.layer((x, z) => {
     const g = symNoise(x * 0.07, z * 0.07, 5);
-    return { h: symNoise(x * 0.05, z * 0.05, 9) > 0.64 ? 0.4 : 0, kind: g > 0.5 ? KIND.grass : KIND.dirt };
+    return { h: 0.6 * smooth01(0.58, 0.72, symNoise(x * 0.05, z * 0.05, 9)), kind: g > 0.5 ? KIND.grass : KIND.dirt };
   }, false);
 
   // spawn plateau: flat behind x = -80, sloping down to the valley in front and to the sides
@@ -165,8 +168,8 @@ export function buildHarrow(world) {
   T.layer((x, z) => {
     if (x > -96 && x < -76 && !(x > SIDE_GAP[0] && x < SIDE_GAP[1]) && Math.abs(z) > 15.5 && Math.abs(z) < 24.5) return { h: PLATEAU + 4.4 + 2 * fbm(x * 0.4, z * 0.4, 101), kind: KIND.rock };
     for (const cz of [12, -12]) {
-      const dx = x + 73, dz = z - cz, r = 4.2 + 1.0 * (fbm(x * 0.3, z * 0.3, 102) - 0.5);
-      if (dx * dx + dz * dz < r * r) return { h: 8.4 + 2.4 * fbm(x * 0.45, z * 0.45, 103), kind: KIND.rock };
+      const dx = x + 73, dz = z - cz, r = 4.8 + 1.0 * (fbm(x * 0.3, z * 0.3, 102) - 0.5), q = Math.hypot(dx, dz) / r;
+      if (q < 1) return { h: (8.4 + 2.4 * fbm(x * 0.45, z * 0.45, 103)) * smooth01(0, 0.2, 1 - q), kind: KIND.rock };
     }
     return null;
   });
@@ -184,6 +187,12 @@ export function buildHarrow(world) {
     return best;
   });
 
+  // level pad under the croft, blending into the rolls round it
+  T.layer((x, z, k) => {
+    const d = Math.hypot(Math.max(-27 - x, 0, x + 17), Math.max(28 - z, 0, z - 36));
+    return d < 2.5 && T.h[k] < 1 ? { h: T.h[k] * smooth01(0, 2.5, d) } : null;
+  });
+
   // boundary: rounded, irregular mountain wall
   T.layer((x, z) => {
     const v = Math.pow(Math.pow(Math.abs(x) / 101, 5) + Math.pow(Math.abs(z) / 64, 5), 1 / 5);
@@ -194,14 +203,16 @@ export function buildHarrow(world) {
     return null;
   }, false);
 
-  T.quantize(0.4);
+  T.smoothGround(0.2, 1.0, { low: true });
   T.build(world);
   // invisible backstop just outside the terrain: nobody walks or jumps off the map
   world.boxMM(X0 - 1, -20, Z0 - 1, X0, 60, Z1 + 1, 'rock', { invisible: true });
   world.boxMM(X1, -20, Z0 - 1, X1 + 1, 60, Z1 + 1, 'rock', { invisible: true });
   world.boxMM(X0, -20, Z0 - 1, X1, 60, Z0, 'rock', { invisible: true });
   world.boxMM(X0, -20, Z1, X1, 60, Z1 + 1, 'rock', { invisible: true });
-  const gy = (x, z) => T.heightAt(x, z);
+  const gy = (x, z) => T.heightAt(x, z);                 // collision height (spawns, flat-ground tests)
+  const sy = (x, z) => T.surfaceY(x, z) ?? gy(x, z);     // drawn ground (props)
+  const under = (x, z, w, d) => T.groundUnder(x, z, w, d);
 
   // ---------------------------------------------------------------- objects (each placed for both sides)
   const place = (fn) => { fn(1); fn(-1); };
@@ -218,27 +229,27 @@ export function buildHarrow(world) {
     // (overlapping, so there's no slit to see through)
     for (const z of [-11.6, -8.7, -5.8, -2.9, 0, 2.9, 5.8, 8.7, 11.6]) {
       const [x, zz] = P(-84, z);
-      boulder(world, x, gy(x, zz), zz, 2.6, 3.4, 3.6, (s > 0 ? 300 : 340) + Math.round(z * 10));
+      boulder(world, x, sy(x, zz) - 0.15, zz, 2.6, 3.4, 3.6, (s > 0 ? 300 : 340) + Math.round(z * 10));
     }
     // side exits: a boulder just outside each flank gap, so nobody sees straight through it into the spawn
     for (const zs of [1, -1]) {
       const [x, zz] = P((SIDE_GAP[0] + SIDE_GAP[1]) / 2, zs * 27.6);
-      boulder(world, x, gy(x, zz), zz, 3.4, 3.4, 2.4, (s > 0 ? 380 : 390) + zs);
+      boulder(world, x, sy(x, zz) - 0.15, zz, 3.4, 3.4, 2.4, (s > 0 ? 380 : 390) + zs);
     }
     // ---- the Crown: boulders in the caldera, a cairn in the middle
     for (const [x, z, w, h, i] of [[-5.5, 2.5, 2.6, 1.5, 1], [3.5, 6, 2.2, 1.3, 2], [-1.5, -5.5, 1.8, 1.4, 3], [6.5, -1, 2.0, 1.2, 4]]) {
       const [bx, bz] = P(x, z);
-      boulder(world, bx, gy(bx, bz), bz, w, h, w * 0.9, s > 0 ? 400 + i : 420 + i);
+      boulder(world, bx, sy(bx, bz) - 0.15, bz, w, h, w * 0.9, s > 0 ? 400 + i : 420 + i);
     }
     // ---- causeway: sandbags halfway up for cover
     {
       const [x, z] = P(-24, -2.3);
-      world.box(x, gy(x, s * -4), z, 2.4, 1.0, 0.6, 'sandbag');
+      world.box(x, under(x, z, 2.4, 0.6), z, 2.4, 1.0, 0.6, 'sandbag');
     }
     // ---- terraces: rubble walls along the 4 m edge, a ruin on the 2 m terrace
     for (const [x, z, len] of [[-43, 6, 3], [-43, -3, 2.4], [-30, 9, 2.6], [-50, 16, 2.4], [-49, -12, 2.8], [-34, -16, 3]]) {
       const [wx, wz] = P(x, z);
-      world.box(wx, gy(wx, wz), wz, 0.6, 1.1, len, 'rubble');
+      world.box(wx, under(wx, wz, 0.6, len), wz, 0.6, 1.1, len, 'rubble');
     }
     const bld = (id, model) => world.beginBuilding({ id: id + (s > 0 ? '.a' : '.b'), model, rot: s > 0 ? 0 : Math.PI });
     bld('harrow:terrace-ruin', 'ruin');
@@ -246,23 +257,23 @@ export function buildHarrow(world) {
     world.endBuilding();
     // ---- the croft in the north valley, between the gorge rim and the Crown's ledges
     bld('harrow:croft', 'cottage');
-    croft(world, ...rect(s, -26, 29, -18, 35), gy(s * -22, s * 32));
+    croft(world, ...rect(s, -26, 29, -18, 35), sy(s * -22, s * 32));
     world.endBuilding();
-    world.box(s * -14.5, gy(s * -14.5, s * 31), s * 31, 2.6, 1.0, 0.7, 'sandbag');
+    world.box(s * -14.5, under(s * -14.5, s * 31, 2.6, 0.7), s * 31, 2.6, 1.0, 0.7, 'sandbag');
     // ---- the gorge: boulders along it, lamps in the tunnel, a sign over the mouth
     for (const [x, off, w] of [[-62, 1.2, 1.6], [-50, -1.6, 2.0], [-38, 1.4, 1.8], [-27, -1.2, 2.2], [-15, 1.5, 1.7], [-7, -1.3, 1.6], [13, 1.2, 1.8], [19, -1.4, 1.5]]) {
       const z = gorgeZ(x) + off, [bx, bz] = P(x, z);
-      boulder(world, bx, gy(bx, bz), bz, w, 1.3, w * 0.9, s > 0 ? 500 + x : 560 + x);
+      boulder(world, bx, sy(bx, bz) - 0.15, bz, w, 1.3, w * 0.9, s > 0 ? 500 + x : 560 + x);
     }
     for (const x of [-2, 2, 6]) {
       const [lx, lz] = P(x, gorgeZ(x) + 1.5);
-      lamp(world, lx, gy(lx, lz) + 2.6, lz, 5);
+      lamp(world, lx, T.heightAt(lx, lz) + 2.6, lz, 5);
     }
     sign(world, 'GORGE', s * -70, 4.2, s * (gorgeZ(-70) - 3.6), s > 0 ? 0 : Math.PI, 0.45);
     // ---- watch ridge: cover boulders along the top and a ruin in the middle
     for (const [x, off, i] of [[30, -1.2, 1], [38, 0.8, 2], [58, -1.5, 3], [66, 0.6, 4], [74, -1.0, 5]]) {
       const z = spineZ(x) + off, [bx, bz] = P(x, z);
-      boulder(world, bx, gy(bx, bz), bz, 2.0, 1.4, 1.8, s > 0 ? 600 + i : 620 + i);
+      boulder(world, bx, sy(bx, bz) - 0.15, bz, 2.0, 1.4, 1.8, s > 0 ? 600 + i : 620 + i);
     }
     bld('harrow:ridge-ruin', 'ruin');
     ruin(world, ...rect(s, 45, spineZ(48.5) - 2.5, 52, spineZ(48.5) + 2.5), RIDGE, 2.4);
@@ -278,15 +289,15 @@ export function buildHarrow(world) {
       if (Math.abs(z + 4) < 4 && x > -40) continue;                         // and the causeway
       if (!flat(x, z, 2.2) || gy(x, z) < -0.1 || gy(x, z) > 4.1) continue;
       const [tx, tz] = P(x, z);
-      if (rand01(i, 13) < 0.55) tree(world, tx, gy(tx, tz), tz, 7 + rand01(i, 14) * 3, s > 0 ? 700 + i : 1200 + i);
-      else boulder(world, tx, gy(tx, tz), tz, 1.6 + rand01(i, 15) * 1.2, 1.1 + rand01(i, 16) * 0.8, 1.6 + rand01(i, 17), s > 0 ? 800 + i : 1300 + i);
+      if (rand01(i, 13) < 0.55) tree(world, tx, sy(tx, tz) - 0.1, tz, 7 + rand01(i, 14) * 3, s > 0 ? 700 + i : 1200 + i);
+      else boulder(world, tx, sy(tx, tz) - 0.15, tz, 1.6 + rand01(i, 15) * 1.2, 1.1 + rand01(i, 16) * 0.8, 1.6 + rand01(i, 17), s > 0 ? 800 + i : 1300 + i);
       placed++;
     }
     for (let i = 0; i < 60; i++) {
       const x = -80 + rand01(i, 21) * 80, z = -44 + rand01(i, 22) * 88;
       if (!flat(x, z, 1) || Math.hypot(x, z) < 18) continue;
       const [bx, bz] = P(x, z);
-      bush(world, bx, gy(bx, bz), bz, 0.7 + rand01(i, 23) * 0.8, i + (s > 0 ? 0 : 100));
+      bush(world, bx, sy(bx, bz) - 0.1, bz, 0.7 + rand01(i, 23) * 0.8, i + (s > 0 ? 0 : 100));
     }
   });
   sign(world, 'HARROW PEAKS', -86, PLATEAU + 2.6, 26.5, Math.PI, 0.6);
