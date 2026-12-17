@@ -911,7 +911,14 @@ export class BotManager {
     this.stateT = (this.stateT ?? 0) - dt;
     this.beat = this.stateT <= 0;
     if (this.beat) this.stateT = 0.05;
-    for (const b of this.bots.values()) {
+    // Update in a fresh random order every frame. The server adds one team's bots first, so map order is team order:
+    // the first bots' hits reach the server first, and when two bots kill each other in the same frame the later
+    // one's hit is dropped (its shooter is already dead). A fixed order gave team 0 every such trade.
+    const order = this.order || (this.order = []);
+    order.length = 0;
+    for (const b of this.bots.values()) order.push(b);
+    for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = order[i]; order[i] = order[j]; order[j] = t; }
+    for (const b of order) {
       // another human joined: bots drop developer guns immediately
       if (this.g.devAllowed === false && isDevWeapon(b.primary)) b.pickWeapon();
       const wasAlive = b.alive;
