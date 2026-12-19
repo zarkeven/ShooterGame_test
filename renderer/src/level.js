@@ -509,7 +509,7 @@ export function sanitizeObject(o, L) {
     c.design = sanitizeDesign(o.design);
     if (c.design) c.doors = [...'fblr'].filter((ch) => c.design.s[ch][0].some((q) => q.b < 0.05)).join('');
   }
-  if (T.team) c.team = o.team === 1 ? 1 : 0;
+  if (T.team) c.team = o.team === 1 || o.team === 2 ? o.team : 0;     // 2 = neutral (spawn: anyone, once the match is live)
   if (T.text) c.text = String(o.text ?? 'SIGN').slice(0, 40);
   if (o.type === 'boulder' || o.type === 'tree' || o.type === 'bush') c.seed = Math.round(num(o.seed, 0, 1e6, 1));
   if (o.type === 'model') {
@@ -917,8 +917,8 @@ function missingMarker(o) {
   return m;
 }
 
-const TEAM_HEX = [0x3d9bff, 0xff6a3d];
-const TEAM_VEST = [0x2f6fb8, 0xb8552f];        // the soldiers' vest colours (targets.js TEAM_COLORS)
+const TEAM_HEX = [0x3d9bff, 0xff6a3d, 0xe8e8e8];  // Blue, Opfor, neutral
+const TEAM_VEST = [0x2f6fb8, 0xb8552f, 0x8a8a8a];  // the soldiers' vest colours (targets.js TEAM_COLORS; neutral grey)
 // Editor-only view of a spawn: a soldier in the team's colours standing where (and facing the way) the player will
 // appear, on a team-coloured ring with an arrow pointing the way they face.
 function spawnMarker(o, yaw) {
@@ -963,7 +963,7 @@ export function buildLevel(world, L) {
   world.boxMM(x0 - 1, b, z0, x0, top, z1, 'rock', { invisible: true });
   world.boxMM(x1, b, z0, x1 + 1, top, z1, 'rock', { invisible: true });
 
-  const dummies = [], spawns = [[], []];
+  const dummies = [], spawns = [[], [], []];   // Blue, Opfor, neutral
   const lampBudget = { n: MAX_LAMPS };
   const trees = [];
   for (const o of L.objects) {
@@ -984,6 +984,7 @@ export function buildLevel(world, L) {
     }
   }
   for (const team of [0, 1]) for (const s of spawns[team]) world.addSpawn(team, s.x, s.y, s.z, s.yaw);
+  for (const s of spawns[2]) world.addSpawn('any', s.x, s.y, s.z, s.yaw);
   // with a background, push the fog out so it can be seen (up to the camera's 900 m reach)
   let fog = env.fog;
   if (L.bg) {

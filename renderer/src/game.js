@@ -352,7 +352,8 @@ export class Game {
 
   chooseSpawn() {
     const w = this.world;
-    let list = this.mode === 'mp' ? [...w.spawns[this.myTeam], ...w.spawns.any.filter((s) => !w.spawns[0].includes(s) && !w.spawns[1].includes(s))] : w.spawns.any;
+    // shared spawns only once the match is live: everyone starts at their own team's spawns
+    let list = this.mode === 'mp' ? [...w.spawns[this.myTeam], ...(this.phase === 'playing' ? w.spawns.any.filter((s) => s.shared) : [])] : w.spawns.any;
     if (!list.length) list = w.spawns.any;
     if (this.mode !== 'mp') return list[0];
     const enemies = [...this.remotes.values()].filter((r) => r.alive && r.team !== this.myTeam);

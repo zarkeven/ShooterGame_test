@@ -272,6 +272,7 @@ label.check { flex-direction: row; align-items: center; gap: 8px; text-transform
 .ed-grid button { display: flex; justify-content: space-between; align-items: center; }
 .ed-grid button.team-a { border-left: 3px solid #3d9bff; }
 .ed-grid button.team-b { border-left: 3px solid #ff6a3d; }
+.ed-grid button.team-n { border-left: 3px solid #e8e8e8; }
 .ed-range { flex-direction: row !important; align-items: center; gap: 8px !important; }
 .ed-range input[type=range] { flex: 1; min-width: 0; padding: 0; }
 .ed-range input[type=number] { width: 70px; }

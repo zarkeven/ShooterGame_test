@@ -895,7 +895,9 @@ export class BotManager {
 
   chooseSpawn(team) {
     const w = this.g.world;
-    const list = [...w.spawns[team], ...w.spawns.any.filter((s) => !w.spawns[0].includes(s) && !w.spawns[1].includes(s))];
+    // shared spawns only once the match is live, like the player's (game.js chooseSpawn)
+    let list = [...w.spawns[team], ...(this.g.phase === 'playing' ? w.spawns.any.filter((s) => s.shared) : [])];
+    if (!list.length) list = w.spawns.any;
     const enemies = this.entities().filter((e) => e.alive && e.team !== team);
     let best = list[0], bestScore = -Infinity;
     for (const s of list) {

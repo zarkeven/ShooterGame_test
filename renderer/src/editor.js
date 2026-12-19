@@ -96,6 +96,7 @@ const FOL_CELL = 4;                              // spatial hash cell for the sp
 // pieces that follow the ground while it is sculpted under them (if they rest on it); big structures stay put
 const FOLLOWS = new Set(['barrel', 'crate', 'sandbags', 'barrier', 'container', 'car', 'tank', 'boulder', 'tree', 'bush', 'lamp', 'sign', 'spawn', 'dummy']);
 const REST_TOL = 0.3;                            // within this of the ground counts as resting on it
+const TEAM_LABEL = ['Blue', 'Opfor', 'Neutral'];   // spawn team 0 / 1 / 2 (neutral: anyone, once the match is live)
 const BURIED_TOL = 0.15;                         // a spawn this far below the ground's top is inside it
 const BOX_EDGES = [0, 1, 1, 3, 3, 2, 2, 0, 4, 5, 5, 7, 7, 6, 6, 4, 0, 4, 1, 5, 2, 6, 3, 7];
 const TOOLS = [
@@ -140,6 +141,7 @@ const TOOLS = [
   { group: 'Gameplay', items: [
     { id: 'p-spawn0', label: 'Spawn · Blue', place: 'spawn', def: { team: 0 }, cls: 'team-a' },
     { id: 'p-spawn1', label: 'Spawn · Opfor', place: 'spawn', def: { team: 1 }, cls: 'team-b' },
+    { id: 'p-spawn2', label: 'Spawn · Neutral', place: 'spawn', def: { team: 2 }, cls: 'team-n' },
     { id: 'p-dummy', label: 'Target dummy', place: 'dummy' },
     { id: 'p-iwall', label: 'Invisible wall', place: 'iwall' },
     { id: 'p-iwall-solid', label: 'Bulletproof wall', place: 'iwall', def: { solid: 1 } },
@@ -1135,7 +1137,7 @@ export class Editor {
     if (this.selection.length > 1) {
       const count = new Map();
       for (const x of this.selection) {
-        const name = x.type === 'house' ? 'Building' : x.type === 'spawn' ? `Spawn · ${x.team ? 'Opfor' : 'Blue'}` : OBJ_TYPES[x.type].label;
+        const name = x.type === 'house' ? 'Building' : x.type === 'spawn' ? `Spawn · ${TEAM_LABEL[x.team]}` : OBJ_TYPES[x.type].label;
         count.set(name, (count.get(name) || 0) + 1);
       }
       el.innerHTML = `<h5>${this.selection.length} objects selected</h5>
@@ -1150,7 +1152,7 @@ export class Editor {
     const T = OBJ_TYPES[o.type];
     const numIn = (key, label, step, min, max) => `<label class="ed-num">${label}<input type="number" data-k="${key}" step="${step}" min="${min}" max="${max}" value="${+(+o[key]).toFixed(2)}"></label>`;
     const title = o.type === 'house' ? `${modelLabel(o.model)} building` : o.type === 'model' ? (this.level.models[o.model]?.name || 'Missing model') : T.label;
-    let h = `<h5>${escapeHtml(title)}${o.type === 'spawn' ? (o.team ? ' · Opfor' : ' · Blue') : ''}</h5><div class="ed-props-grid">`;
+    let h = `<h5>${escapeHtml(title)}${o.type === 'spawn' ? ` · ${TEAM_LABEL[o.team]}` : ''}</h5><div class="ed-props-grid">`;
     h += numIn('x', 'X', 0.5, -999, 999) + numIn('y', o.type === 'water' ? 'Y (surface)' : 'Y (bottom)', 0.1, -20, 80) + numIn('z', 'Z', 0.5, -999, 999);
     h += `<label class="ed-num">Turn °<input type="number" data-k="rotdeg" step="${this.turnStep}" min="-360" max="720" value="${Math.round((+o.rot || 0) * 90)}"></label>`;
     for (const [key, [a, b]] of Object.entries(T.fields)) h += numIn(key, fieldLabel(o, key), T.ints?.includes(key) ? 1 : 0.1, a, b);
@@ -1174,7 +1176,7 @@ export class Editor {
       h += `<div class="ed-sel">Doorways (ground floor)<div class="ed-checks">${[['f', 'Front'], ['b', 'Back'], ['l', 'Left'], ['r', 'Right']].map(([c, n]) => `<label class="check"><input type="checkbox" data-door="${c}"${o.doors.includes(c) ? ' checked' : ''}> ${n}</label>`).join('')}</div></div>`;
     }
     if (T.flags?.includes('roof')) h += `<label class="check"><input type="checkbox" data-k="roof"${o.roof ? ' checked' : ''}> Roof access (parapet and outside stairs)</label>`;
-    if (T.team) h += `<label class="ed-sel">Team <select data-k="team"><option value="0"${o.team ? '' : ' selected'}>Blue (west)</option><option value="1"${o.team ? ' selected' : ''}>Opfor (east)</option></select></label>`;
+    if (T.team) h += `<label class="ed-sel">Team <select data-k="team">${['Blue (west)', 'Opfor (east)', 'Neutral (anyone, after the start)'].map((t, i) => `<option value="${i}"${(o.team || 0) === i ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`;
     if (T.text) h += `<label class="ed-sel">Text <input type="text" data-k="text" maxlength="40" value="${escapeHtml(o.text || '')}"></label>`;
     if (o.type === 'water') h += `<div class="ed-note">Water is only a surface: dig the terrain below it, and keep players out with walls or cliffs if it should not be crossed.</div>`;
     if (o.type === 'model') {
@@ -1296,22 +1298,22 @@ export class Editor {
     if (!list.length) { this.toast('No spawns are below the ground'); return; }
     this.checkpoint();
     this.removeObjects(list);
-    const blue = list.filter((o) => !o.team).length, opfor = list.length - blue;
-    const which = [blue && `${blue} Blue`, opfor && `${opfor} Opfor`].filter(Boolean).join(', ');
+    const blue = list.filter((o) => !o.team).length, opfor = list.filter((o) => o.team === 1).length, neutral = list.length - blue - opfor;
+    const which = [blue && `${blue} Blue`, opfor && `${opfor} Opfor`, neutral && `${neutral} Neutral`].filter(Boolean).join(', ');
     this.toast(`Removed ${list.length} spawn${list.length === 1 ? '' : 's'} below the ground (${which}). Ctrl+Z brings them back.`);
   }
 
   refreshStatus() {
     if (!this.level) return;
     const L = this.level, objs = L.objects;
-    const sa = objs.filter((o) => o.type === 'spawn' && o.team === 0).length, sb = objs.filter((o) => o.type === 'spawn' && o.team === 1).length;
+    const sa = objs.filter((o) => o.type === 'spawn' && o.team === 0).length, sb = objs.filter((o) => o.type === 'spawn' && o.team === 1).length, sn = objs.filter((o) => o.type === 'spawn' && o.team === 2).length;
     $('ed-size').textContent = `${L.w} × ${L.d} m`;
     const t = TOOL_BY_ID[this.tool];
     const hint = t.brush ? `Hold left mouse to ${this.tool === 'paint' ? 'paint' : this.tool === 'foliage' ? 'scatter plants (Shift: clear them)' : this.tool}${this.tool === 'raise' || this.tool === 'lower' ? ' (Shift: the opposite)' : ''} · Ctrl+wheel size · Shift+wheel strength`
       : t.place ? `Click to place ${t.label.toLowerCase()} · R rotates the next one · Esc to stop placing`
       : 'Click to select · drag empty ground to box-select (Shift adds) · drag to move · gizmo: arrows one axis, square across the ground · R rotate · G to ground · L level under it · PgUp/PgDn height · Del delete · Ctrl+D duplicate';
     $('ed-status').innerHTML = `<span>${escapeHtml(hint)}</span><span>Right-drag orbit · middle-drag pan · wheel zoom · WASD move</span>`
-      + `<span class="${sa ? '' : 'warn'}">Blue spawns ${sa}</span><span class="${sb ? '' : 'warn'}">Opfor spawns ${sb}</span><span>${objs.length} objects${L.grass?.length ? ` · ${L.grass.length} grass` : ''}</span><span id="ed-pos"></span>`;
+      + `<span class="${sa ? '' : 'warn'}">Blue spawns ${sa}</span><span class="${sb ? '' : 'warn'}">Opfor spawns ${sb}</span>${sn ? `<span>Neutral spawns ${sn}</span>` : ''}<span>${objs.length} objects${L.grass?.length ? ` · ${L.grass.length} grass` : ''}</span><span id="ed-pos"></span>`;
     this._posText = '';
   }
 

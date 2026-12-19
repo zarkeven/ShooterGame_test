@@ -195,7 +195,8 @@ export class World {
   }
 
   addSpawn(team, x, y, z, yaw) {
-    const s = { p: new THREE.Vector3(x, y, z), yaw };
+    // shared spawns ('any') are for anyone, but only once the match is live (game.js / bots.js chooseSpawn)
+    const s = { p: new THREE.Vector3(x, y, z), yaw, shared: !(team === 0 || team === 1) };
     if (team === 0 || team === 1) this.spawns[team].push(s);
     this.spawns.any.push(s);
   }
